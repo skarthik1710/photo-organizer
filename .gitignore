@@ -1,0 +1,24 @@
+# Python bytecode & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# OAuth & Local Secrets (Never commit credentials)
+client_secret.json
+token.json
+*.pem
+.env
+
+# Local Photo Quarantine & Staging Folders
+Needs_Review/
+.trash_quarantine/
+Ready_For_Google_Photos*/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

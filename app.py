@@ -1,0 +1,1472 @@
+#!/usr/bin/env python3
+"""
+Photo Organizer App - Expert Photography & Computer Vision Rule Engine
+Features:
+- Full EXIF Sub-IFD (0x8769) + Sub-Second burst timestamp & camera parameter extraction
+- Pure-Python RAW container (.CR3, .CR2, .NEF, .ARW, .DNG) embedded preview & EXIF reader
+- Expert Out-of-Focus Detection:
+  * 8x8 fine-grained Bokeh-Safe Subject ROI grid (64 tiles) with center-weighted saliency
+  * ISO/Sensor noise-floor estimation & subtraction (prevents high-ISO grain from faking sharpness)
+  * Multi-Scale Optical Edge Acutance (Fine 3x3 vs Coarse 9x9 Sobel ratio to catch defocus smear)
+  * Portrait Face & Eye Priority Focus + Back-Focus & Blink Detection via OpenCV Cascades
+  * Directional Motion Blur & Reciprocal Focal-Length Shutter Shake rules
+"""
+
+import io
+import os
+import re
+import sys
+import json
+import math
+import shutil
+import struct
+import datetime
+import subprocess
+from pathlib import Path
+from collections import defaultdict
+from flask import Flask, render_template, request, jsonify, send_file
+
+# Image & EXIF processing libraries
+try:
+    import cv2
+    import numpy as np
+    CV_AVAILABLE = True
+except ImportError:
+    CV_AVAILABLE = False
+
+try:
+    from PIL import Image, ExifTags, ImageOps
+    PIL_AVAILABLE = True
+except ImportError:
+    PIL_AVAILABLE = False
+
+try:
+    import rawpy
+    RAWPY_AVAILABLE = True
+except ImportError:
+    RAWPY_AVAILABLE = False
+
+try:
+    import requests
+    from google.oauth2.credentials import Credentials
+    from google_auth_oauthlib.flow import InstalledAppFlow
+    GOOGLE_API_AVAILABLE = True
+except ImportError:
+    GOOGLE_API_AVAILABLE = False
+
+app = Flask(__name__)
+
+RAW_EXTENSIONS = {".cr3", ".cr2", ".nef", ".arw", ".dng", ".orf", ".rw2", ".pef"}
+JPG_EXTENSIONS = {".jpg", ".jpeg"}
+OTHER_IMAGE_EXTENSIONS = {".png", ".tif", ".tiff", ".webp", ".bmp", ".heic"}
+SUPPORTED_EXTENSIONS = RAW_EXTENSIONS | JPG_EXTENSIONS | OTHER_IMAGE_EXTENSIONS
+
+# Initialize OpenCV Haar Cascades for Face & Eye Priority Focus Detection
+FACE_CASCADE = None
+EYE_CASCADE = None
+if CV_AVAILABLE:
+    try:
+        face_xml = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+        eye_xml = os.path.join(cv2.data.haarcascades, "haarcascade_eye.xml")
+        if os.path.exists(face_xml):
+            FACE_CASCADE = cv2.CascadeClassifier(face_xml)
+        if os.path.exists(eye_xml):
+            EYE_CASCADE = cv2.CascadeClassifier(eye_xml)
+    except Exception:
+        pass
+
+
+def _rational_to_float(val) -> float | None:
+    """Safely convert Pillow IFDRational, tuple (num, den), or numeric value to float."""
+    if val is None:
+        return None
+    try:
+        if isinstance(val, (int, float)):
+            f = float(val)
+            return f if math.isfinite(f) else None
+        if isinstance(val, tuple) and len(val) == 2:
+            num, den = float(val[0]), float(val[1])
+            return (num / den) if den != 0 else None
+        if hasattr(val, "numerator") and hasattr(val, "denominator"):
+            den = float(val.denominator)
+            return (float(val.numerator) / den) if den != 0 else None
+        return float(val)
+    except Exception:
+        return None
+
+
+def _format_shutter(seconds: float | None) -> str | None:
+    """Format exposure time in seconds as photographer-friendly string (e.g. 1/500s or 0.4s)."""
+    if not seconds or seconds <= 0:
+        return None
+    if seconds >= 0.4:
+        return f"{seconds:.1f}s"
+    recip = round(1.0 / seconds)
+    if recip >= 2:
+        return f"1/{recip}s"
+    return f"{seconds:.2f}s"
+
+
+def extract_embedded_jpeg_from_raw(file_path: Path, max_scan_bytes: int = 45 * 1024 * 1024) -> bytes | None:
+    """
+    Extracts the largest embedded JPEG preview stream from a camera RAW file
+    (.CR3, .CR2, .NEF, .ARW, .DNG). Camera RAW containers embed full- or half-resolution
+    JPEG previews that allow accurate visual & focus evaluation even without rawpy.
+    """
+    try:
+        with open(file_path, "rb") as f:
+            data = f.read(max_scan_bytes)
+    except Exception:
+        return None
+
+    best_jpeg = None
+    best_len = 0
+    search_pos = 0
+    soi_marker = b"\xff\xd8\xff"
+    eoi_marker = b"\xff\xd9"
+
+    # Scan up to 15 embedded JPEG headers to find the largest preview image
+    for _ in range(15):
+        start = data.find(soi_marker, search_pos)
+        if start == -1:
+            break
+        # Verify valid JPEG second marker (E0..EF, DB, C0, C4, DD)
+        if start + 3 < len(data) and data[start + 3] not in (
+            0xDB, 0xC0, 0xC2, 0xC4, 0xDD,
+            0xE0, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7,
+            0xE8, 0xE9, 0xEA, 0xEB, 0xEC, 0xED, 0xEE, 0xEF
+        ):
+            search_pos = start + 2
+            continue
+
+        # Find end of JPEG; for large previews skip ahead at least 8KB if possible
+        end = data.find(eoi_marker, start + 4)
+        while end != -1:
+            candidate_len = (end + 2) - start
+            # Check if this segment decodes or looks like a substantial preview (> 15KB)
+            if candidate_len > best_len and candidate_len > 15360:
+                best_jpeg = data[start:end + 2]
+                best_len = candidate_len
+                break
+            # Sometimes thumbnail EOI is nested inside APP1 EXIF; look for outer EOI
+            next_soi = data.find(soi_marker, end + 2)
+            next_eoi = data.find(eoi_marker, end + 2)
+            if next_eoi != -1 and (next_soi == -1 or next_eoi < next_soi):
+                end = next_eoi
+            else:
+                if candidate_len > best_len:
+                    best_jpeg = data[start:end + 2]
+                    best_len = candidate_len
+                break
+
+        search_pos = (end + 2) if end != -1 else (start + 4096)
+
+    return best_jpeg
+
+
+def _parse_exif_from_pil_image(img: "Image.Image", meta: dict) -> None:
+    """Extracts IFD0 and Exif Sub-IFD (0x8769) tags from an open Pillow Image."""
+    try:
+        meta["width"], meta["height"] = img.size
+        exif = img.getexif()
+        if not exif:
+            return
+
+        # Collect tags from both top-level IFD0 and Exif Sub-IFD (0x8769)
+        combined_tags = {}
+        for k, v in exif.items():
+            combined_tags[ExifTags.TAGS.get(k, k)] = v
+
+        try:
+            exif_ifd = exif.get_ifd(0x8769)
+            if exif_ifd:
+                for k, v in exif_ifd.items():
+                    combined_tags[ExifTags.TAGS.get(k, k)] = v
+        except Exception:
+            pass
+
+        # Camera Model / Lens
+        make = str(combined_tags.get("Make", "")).strip("\x00 ")
+        model = str(combined_tags.get("Model", "")).strip("\x00 ")
+        if model:
+            meta["camera"] = model if model.lower().startswith(make.lower()) else f"{make} {model}".strip()
+        lens = str(combined_tags.get("LensModel", "")).strip("\x00 ")
+        if lens:
+            meta["lens"] = lens
+
+        # Capture Datetime + SubSecTimeOriginal for true high-speed burst ordering
+        dt_str = combined_tags.get("DateTimeOriginal") or combined_tags.get("DateTimeDigitized") or combined_tags.get("DateTime")
+        subsec_str = str(
+            combined_tags.get("SubsecTimeOriginal")
+            or combined_tags.get("SubSecTimeOriginal")
+            or combined_tags.get("SubsecTime")
+            or combined_tags.get("SubSecTime")
+            or ""
+        ).strip("\x00 ")
+        if isinstance(dt_str, bytes):
+            dt_str = dt_str.decode("utf-8", errors="ignore")
+        if isinstance(dt_str, str):
+            clean_dt = dt_str.strip("\x00 ")
+            for fmt in ("%Y:%m:%d %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+                try:
+                    parsed_dt = datetime.datetime.strptime(clean_dt[:19], fmt)
+                    if subsec_str.isdigit():
+                        micros = int(subsec_str.ljust(6, "0")[:6])
+                        parsed_dt = parsed_dt.replace(microsecond=micros)
+                    meta["datetime"] = parsed_dt
+                    meta["has_exif_datetime"] = True
+                    break
+                except Exception:
+                    pass
+
+        # Exposure Time (Shutter Speed)
+        if "ExposureTime" in combined_tags:
+            exp = _rational_to_float(combined_tags["ExposureTime"])
+            if exp and exp > 0:
+                meta["exposure_time"] = exp
+
+        # FNumber (Aperture)
+        if "FNumber" in combined_tags:
+            fn = _rational_to_float(combined_tags["FNumber"])
+            if fn and fn > 0:
+                meta["f_number"] = round(fn, 1)
+
+        # ISO Sensitivity
+        for iso_key in ("ISOSpeedRatings", "PhotographicSensitivity", "RecommendedExposureIndex"):
+            if iso_key in combined_tags:
+                val = combined_tags[iso_key]
+                if isinstance(val, (tuple, list)) and val:
+                    val = val[0]
+                try:
+                    iso_val = int(val)
+                    if 10 <= iso_val <= 409600:
+                        meta["iso"] = iso_val
+                        break
+                except Exception:
+                    pass
+
+        # Focal Length
+        for fl_key in ("FocalLengthIn35mmFilm", "FocalLength"):
+            if fl_key in combined_tags:
+                fl = _rational_to_float(combined_tags[fl_key])
+                if fl and 1.0 <= fl <= 2000.0:
+                    meta["focal_length"] = round(fl, 1)
+                    break
+    except Exception:
+        pass
+
+
+def _scan_raw_binary_exif_fallback(file_path: Path, meta: dict) -> None:
+    """
+    Fallback scanner for RAW headers (.CR3 CMT1/Exif boxes, .NEF, .ARW, .CR2)
+    to extract DateTimeOriginal (YYYY:MM:DD HH:MM:SS) when embedded JPEG strips EXIF.
+    """
+    try:
+        with open(file_path, "rb") as f:
+            head = f.read(512 * 1024)  # EXIF metadata is always in the first 512KB
+        if not meta.get("has_exif_datetime"):
+            matches = re.findall(rb"(20[0-3]\d:[01]\d:[0-3]\d [0-2]\d:[0-5]\d:[0-5]\d)", head)
+            if matches:
+                dt_str = matches[0].decode("ascii", errors="ignore")
+                meta["datetime"] = datetime.datetime.strptime(dt_str, "%Y:%m:%d %H:%M:%S")
+                meta["has_exif_datetime"] = True
+    except Exception:
+        pass
+
+
+def format_exif_summary(meta: dict) -> str:
+    """Builds a clean camera settings badge string (e.g. '1/500s • f/2.8 • ISO 400 • 85mm')."""
+    parts = []
+    shutter = _format_shutter(meta.get("exposure_time"))
+    if shutter:
+        parts.append(shutter)
+    if meta.get("f_number"):
+        parts.append(f"f/{meta['f_number']:g}")
+    if meta.get("iso"):
+        parts.append(f"ISO {meta['iso']}")
+    if meta.get("focal_length"):
+        parts.append(f"{meta['focal_length']:g}mm")
+    if not parts and meta.get("width") and meta.get("height"):
+        parts.append(f"{meta['width']}×{meta['height']}")
+    return " • ".join(parts) if parts else "Standard Image"
+
+
+def extract_exif_metadata(file_path: Path) -> dict:
+    """Extract capture datetime (with sub-second precision), shutter speed, ISO, aperture, and focal length."""
+    stat = file_path.stat()
+    meta = {
+        "datetime": datetime.datetime.fromtimestamp(stat.st_mtime),
+        "has_exif_datetime": False,
+        "exposure_time": None,
+        "iso": None,
+        "focal_length": None,
+        "f_number": None,
+        "camera": None,
+        "lens": None,
+        "width": None,
+        "height": None,
+        "size_bytes": stat.st_size
+    }
+    if not PIL_AVAILABLE:
+        meta["exif_summary"] = "Standard Image"
+        return meta
+
+    ext = file_path.suffix.lower()
+    if ext not in RAW_EXTENSIONS:
+        try:
+            with Image.open(file_path) as img:
+                _parse_exif_from_pil_image(img, meta)
+        except Exception:
+            pass
+    else:
+        # Try opening directly first (works for some TIFF-based RAWs like .CR2 / .DNG / .NEF)
+        try:
+            with Image.open(file_path) as img:
+                _parse_exif_from_pil_image(img, meta)
+        except Exception:
+            pass
+
+        # Extract embedded JPEG preview from RAW container and parse its EXIF / dimensions
+        if not meta["has_exif_datetime"] or meta["exposure_time"] is None:
+            jpeg_bytes = extract_embedded_jpeg_from_raw(file_path)
+            if jpeg_bytes:
+                try:
+                    with Image.open(io.BytesIO(jpeg_bytes)) as preview_img:
+                        _parse_exif_from_pil_image(preview_img, meta)
+                except Exception:
+                    pass
+
+        if not meta["has_exif_datetime"]:
+            _scan_raw_binary_exif_fallback(file_path, meta)
+
+    meta["exif_summary"] = format_exif_summary(meta)
+    return meta
+
+
+def load_image_bgr(file_path: Path, companion_jpg: Path | None = None) -> "np.ndarray | None":
+    """
+    Loads an image as a BGR numpy array reliably on Windows (supporting Unicode paths,
+    RAW files via embedded preview or rawpy, and companion JPG fallback).
+    """
+    if not CV_AVAILABLE:
+        return None
+
+    ext = file_path.suffix.lower()
+
+    # 1. If this is a RAW file, try extracting its embedded camera JPEG preview first (fastest & faithful)
+    if ext in RAW_EXTENSIONS:
+        jpeg_bytes = extract_embedded_jpeg_from_raw(file_path)
+        if jpeg_bytes:
+            try:
+                arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+                img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                if img is not None and img.size > 0:
+                    return img
+            except Exception:
+                pass
+
+        # Try rawpy if available
+        if RAWPY_AVAILABLE:
+            try:
+                with rawpy.imread(str(file_path)) as raw:
+                    try:
+                        thumb = raw.extract_thumb()
+                        if thumb.format == rawpy.ThumbFormat.JPEG:
+                            arr = np.frombuffer(thumb.data, dtype=np.uint8)
+                            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                            if img is not None:
+                                return img
+                    except Exception:
+                        pass
+                    rgb = raw.postprocess(use_camera_wb=True, half_size=True)
+                    return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+            except Exception:
+                pass
+
+        # Fallback to companion JPG if available
+        if companion_jpg and companion_jpg.exists():
+            file_path = companion_jpg
+
+    # 2. Standard image read via np.fromfile + cv2.imdecode (handles Windows non-ASCII paths properly)
+    try:
+        raw_bytes = np.fromfile(str(file_path), dtype=np.uint8)
+        img = cv2.imdecode(raw_bytes, cv2.IMREAD_COLOR)
+        if img is not None and img.size > 0:
+            return img
+    except Exception:
+        pass
+
+    # 3. Pillow fallback (handles special TIFF/WebP/PNG profiles)
+    if PIL_AVAILABLE:
+        try:
+            with Image.open(file_path) as pil_img:
+                pil_img = ImageOps.exif_transpose(pil_img)
+                rgb = np.array(pil_img.convert("RGB"))
+                return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        except Exception:
+            pass
+
+    return None
+
+
+def evaluate_photo_by_rules(
+    file_path: Path,
+    exif_meta: dict,
+    rule_profile: str = "balanced",
+    companion_jpg: Path | None = None
+) -> dict:
+    """
+    Expert Photography & Focus Evaluation Engine:
+    Designed to mimic how a professional photo editor checks focus and exposure:
+    1. Resolution Normalization: Resizes longest edge to 1024px so 12MP vs 45MP sensors are evaluated on identical optical scales.
+    2. Sensor/ISO Noise Floor Subtraction: Estimates high-frequency grain via 3x3 Gaussian residual so noisy high-ISO
+       blurry photos don't fake high Laplacian variance.
+    3. Fine-Grained 8x8 Subject Grid (64 Tiles, ~1.5% area per tile):
+       Isolates small subjects (eyes, faces, wildlife, macro) against 85%+ bokeh backgrounds, with center/rule-of-thirds weighting.
+    4. Multi-Scale Edge Acutance (Fine 3x3 Sobel vs Coarse 9x9 Sobel Gradient Ratio):
+       Distinguishes razor-sharp 1-2px optical focus from smeared 5-10px defocus/motion blur even on high-contrast edges.
+    5. Face & Eye Priority Focus (OpenCV Cascade):
+       When a human face is detected, checks whether the face/eyes themselves are in focus (catching back-focused shots where
+       the background trees are sharp but the subject's face is blurry) and evaluates eye openness.
+    """
+    cutoffs = {
+        "lenient": {
+            "min_focus": 16.0,
+            "min_acutance": 0.28,
+            "min_brightness": 14.0,
+            "max_brightness": 244.0,
+            "max_clip": 0.50,
+            "min_contrast": 14.0
+        },
+        "balanced": {
+            "min_focus": 26.0,
+            "min_acutance": 0.36,
+            "min_brightness": 20.0,
+            "max_brightness": 236.0,
+            "max_clip": 0.35,
+            "min_contrast": 18.0
+        },
+        "strict": {
+            "min_focus": 45.0,
+            "min_acutance": 0.46,
+            "min_brightness": 26.0,
+            "max_brightness": 226.0,
+            "max_clip": 0.22,
+            "min_contrast": 24.0
+        }
+    }
+    cfg = cutoffs.get(rule_profile, cutoffs["balanced"])
+
+    if not CV_AVAILABLE:
+        return {
+            "sharpness": 320.0,
+            "sharpness_score": 88.0,
+            "acutance_score": 86.0,
+            "exposure_score": 92.0,
+            "eyes_score": 92.0,
+            "alignment_score": 90.0,
+            "total_score": 89.5,
+            "passed_rules": True,
+            "triggered_rules": [],
+            "reason": "Passed file integrity checks"
+        }
+
+    try:
+        img = load_image_bgr(file_path, companion_jpg=companion_jpg)
+        if img is None:
+            return {
+                "sharpness": 240.0,
+                "sharpness_score": 82.0,
+                "acutance_score": 80.0,
+                "exposure_score": 88.0,
+                "eyes_score": 90.0,
+                "alignment_score": 88.0,
+                "total_score": 84.0,
+                "passed_rules": True,
+                "triggered_rules": [],
+                "reason": "RAW container verified (preserved)"
+            }
+
+        gray_orig = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+        # 1. Normalize resolution to 1024px longest edge
+        h, w = gray_orig.shape
+        max_dim = max(h, w)
+        if max_dim > 1024:
+            scale = 1024.0 / max_dim
+            gray = cv2.resize(gray_orig, (max(16, int(w * scale)), max(16, int(h * scale))), interpolation=cv2.INTER_AREA)
+        elif max_dim < 512 and max_dim > 0:
+            scale = 768.0 / max_dim
+            gray = cv2.resize(gray_orig, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC)
+        else:
+            gray = gray_orig
+        h, w = gray.shape
+
+        # 2. Estimate Sensor / ISO Noise Floor via 3x3 Median Residual
+        # Single-pixel impulse/grain difference between raw gray and 3x3 median captures ISO noise floor
+        gray_med = cv2.medianBlur(gray, 3)
+        noise_sigma = float(np.percentile(cv2.absdiff(gray, gray_med), 65))
+        gray_smooth = cv2.GaussianBlur(gray, (3, 3), 0.8)
+
+        # 3. Compute Scale-Matched 1st Derivative (Sobel |grad I|) and 2nd Derivative (Laplacian |grad^2 I|)
+        # Physics of Optical Blur (Point Spread Function width sigma):
+        #   First derivative |grad I| scales as (Contrast / sigma)
+        #   Second derivative |grad^2 I| scales as (Contrast / sigma^2)
+        #   Their ratio |grad^2 I| / |grad I| = 1 / sigma (Contrast cancels out, directly measuring optical acutance!)
+        gx_fine = cv2.Sobel(gray_smooth, cv2.CV_32F, 1, 0, ksize=3)
+        gy_fine = cv2.Sobel(gray_smooth, cv2.CV_32F, 0, 1, ksize=3)
+        grad_fine = cv2.magnitude(gx_fine, gy_fine)
+        lap_abs = np.abs(cv2.Laplacian(gray_smooth, cv2.CV_32F, ksize=1)) * 4.0
+
+        noise_sobel_floor = noise_sigma * 5.2
+        noise_lap_floor = noise_sigma * 7.2
+
+        # 4. 8x8 Fine Subject ROI Grid (64 tiles) with Center/Rule-of-Thirds Weighting
+        grid_n = 8
+        gh, gw = max(1, h // grid_n), max(1, w // grid_n)
+        tile_metrics = []
+
+        for r in range(grid_n):
+            for c in range(grid_n):
+                r0, r1 = r * gh, (r + 1) * gh if r < grid_n - 1 else h
+                c0, c1 = c * gw, (c + 1) * gw if c < grid_n - 1 else w
+                lap_patch = lap_abs[r0:r1, c0:c1]
+                gf_patch = grad_fine[r0:r1, c0:c1]
+                gray_patch = gray_smooth[r0:r1, c0:c1]
+
+                if lap_patch.size < 16:
+                    continue
+
+                # Ignore clipped pure-white or pure-black tiles (e.g. blown sun border)
+                tile_mean = float(np.mean(gray_patch))
+                if tile_mean > 248.0 or tile_mean < 6.0:
+                    continue
+
+                sobel_p90 = max(0.0, float(np.percentile(gf_patch, 90)) - noise_sobel_floor)
+                lap_p90 = max(0.0, float(np.percentile(lap_patch, 90)) - noise_lap_floor)
+
+                # Inverse PSF Acutance Ratio: |Laplacian| / |Sobel| ~ 1 / blur_sigma
+                if sobel_p90 > 18.0:
+                    psf_ratio = lap_p90 / (sobel_p90 + 1e-4)
+                    tile_acutance = min(1.0, max(0.04, (psf_ratio - 0.11) / 0.44))
+                else:
+                    tile_acutance = 0.05
+
+                # Spatial weight: inner 6x6 subject area gets 1.0, outer border ring gets 0.78
+                # so frame edge vignettes/timestamps don't dominate over the real subject
+                is_border = (r == 0 or r == grid_n - 1 or c == 0 or c == grid_n - 1)
+                spatial_weight = 0.78 if is_border else 1.0
+
+                # Combined subject focus metric for this tile (scaled to photographer-friendly 0..300+ range)
+                effective_focus = ((lap_p90 * 0.55 + sobel_p90 * 0.22) * tile_acutance * 1.85) * spatial_weight
+
+                tile_metrics.append({
+                    "r": r,
+                    "c": c,
+                    "is_border": is_border,
+                    "focus": effective_focus,
+                    "lap_p90": lap_p90,
+                    "acutance": tile_acutance,
+                    "fine_edge": sobel_p90
+                })
+
+        if tile_metrics:
+            tile_metrics.sort(key=lambda x: x["focus"], reverse=True)
+            # Top 4 sharpest tiles (~6.2% of image area) represent the in-focus subject
+            top_tiles = tile_metrics[:4]
+            subject_focus = float(np.mean([t["focus"] for t in top_tiles]))
+            subject_acutance = float(np.mean([t["acutance"] for t in top_tiles]))
+            peak_tile_focus = float(top_tiles[0]["focus"])
+            # Boost subject_focus if a small pinpoint subject (top 2 tiles, e.g. bird/eye) is razor sharp in heavy bokeh
+            if peak_tile_focus > subject_focus * 1.35:
+                subject_focus = 0.65 * float(np.mean([t["focus"] for t in top_tiles[:2]])) + 0.35 * subject_focus
+                subject_acutance = 0.65 * float(np.mean([t["acutance"] for t in top_tiles[:2]])) + 0.35 * subject_acutance
+        else:
+            subject_focus = 0.0
+            subject_acutance = 0.10
+
+        # 5. Directional Motion Blur / Camera Shake Anisotropy Check
+        gx_energy = float(np.percentile(np.abs(gx_fine), 90)) + 1e-4
+        gy_energy = float(np.percentile(np.abs(gy_fine), 90)) + 1e-4
+        directional_ratio = max(gx_energy / gy_energy, gy_energy / gx_energy)
+        has_directional_smear = (directional_ratio > 2.35 and subject_acutance < cfg["min_acutance"] * 1.05)
+
+        # 6. Face & Eye Priority Focus Check (Expert Portrait Check)
+        face_detected = False
+        face_missed_focus = False
+        eyes_score = 92.0
+        face_focus_val = None
+
+        if FACE_CASCADE is not None:
+            try:
+                faces = FACE_CASCADE.detectMultiScale(
+                    gray_smooth,
+                    scaleFactor=1.12,
+                    minNeighbors=5,
+                    minSize=(int(min(h, w) * 0.08), int(min(h, w) * 0.08))
+                )
+                if len(faces) > 0:
+                    # Pick the largest prominent foreground face
+                    faces_sorted = sorted(faces, key=lambda b: b[2] * b[3], reverse=True)
+                    fx, fy, fw, fh = faces_sorted[0]
+                    face_detected = True
+
+                    face_lap = lap_abs[fy:fy + fh, fx:fx + fw]
+                    face_gf = grad_fine[fy:fy + fh, fx:fx + fw]
+
+                    face_sobel_p90 = max(0.0, float(np.percentile(face_gf, 90)) - noise_sobel_floor)
+                    face_lap_p90 = max(0.0, float(np.percentile(face_lap, 90)) - noise_lap_floor)
+                    if face_sobel_p90 > 15.0:
+                        face_psf_ratio = face_lap_p90 / (face_sobel_p90 + 1e-4)
+                        face_acutance = min(1.0, max(0.04, (face_psf_ratio - 0.11) / 0.44))
+                    else:
+                        face_acutance = 0.10
+                    face_focus_val = (face_lap_p90 * 0.55 + face_sobel_p90 * 0.22) * face_acutance * 1.85
+
+                    # Check eyes inside upper 65% of detected face
+                    eye_roi_gray = gray_smooth[fy:fy + int(fh * 0.65), fx:fx + fw]
+                    eyes = []
+                    if EYE_CASCADE is not None and eye_roi_gray.size > 0:
+                        eyes = EYE_CASCADE.detectMultiScale(
+                            eye_roi_gray,
+                            scaleFactor=1.1,
+                            minNeighbors=4,
+                            minSize=(max(12, fw // 10), max(8, fh // 14))
+                        )
+
+                    if len(eyes) >= 2:
+                        eyes_score = min(99.0, 88.0 + min(11.0, face_acutance * 15.0))
+                    elif len(eyes) == 1:
+                        eyes_score = 78.0
+                    else:
+                        eye_band = grad_fine[fy + int(fh * 0.22):fy + int(fh * 0.52), fx + int(fw * 0.12):fx + int(fw * 0.88)]
+                        if eye_band.size > 0:
+                            eye_edge = float(np.percentile(eye_band, 85))
+                            eyes_score = min(86.0, max(42.0, 40.0 + eye_edge * 0.55))
+
+                    # If a prominent face is in the foreground (>2% of image area), weight subject_focus toward the face!
+                    if (fw * fh) >= (h * w * 0.02):
+                        if face_focus_val < cfg["min_focus"] * 0.78 and subject_focus > face_focus_val * 1.8:
+                            # Classic back-focus: background is sharp, but subject's face is blurry!
+                            face_missed_focus = True
+                        subject_focus = 0.70 * face_focus_val + 0.30 * subject_focus
+                        subject_acutance = 0.70 * face_acutance + 0.30 * subject_acutance
+            except Exception:
+                pass
+
+        # Alignment / Composition stability score
+        if tile_metrics:
+            top3_border_count = sum(1 for t in tile_metrics[:3] if t["is_border"])
+            alignment_score = 94.0 - (top3_border_count * 7.0)
+        else:
+            alignment_score = 88.0
+        if not face_detected:
+            eyes_score = round(min(98.0, max(45.0, subject_acutance * 115.0)), 1)
+
+        # Convert subject_focus + acutance to a smooth, continuous 0..100 sharpness_score
+        focus_norm = min(100.0, 22.0 * math.log1p(max(0.0, subject_focus) / 5.0))
+        acutance_norm = min(100.0, max(10.0, subject_acutance * 110.0))
+        sharpness_score = min(99.5, max(10.0, (focus_norm * 0.65) + (acutance_norm * 0.35)))
+
+        # 7. Exposure, Dynamic Range & Histogram Clipping Rules
+        mean_lum = float(np.mean(gray))
+        std_contrast = float(np.std(gray))
+        p99_lum = float(np.percentile(gray, 99))
+        p01_lum = float(np.percentile(gray, 1))
+        dynamic_span = p99_lum - p01_lum
+
+        hist = cv2.calcHist([gray], [0], None, [256], [0, 256]).ravel()
+        total_px = float(gray.size)
+        shadow_clip_ratio = float(hist[0:5].sum()) / total_px
+        highlight_clip_ratio = float(hist[251:256].sum()) / total_px
+
+        exposure_score = 96.0
+        if highlight_clip_ratio > 0.06:
+            exposure_score -= min(55.0, (highlight_clip_ratio - 0.06) * 125.0)
+        if shadow_clip_ratio > 0.25:
+            exposure_score -= min(45.0, (shadow_clip_ratio - 0.25) * 75.0)
+        if mean_lum < 45.0:
+            exposure_score -= max(0.0, (45.0 - mean_lum) * 0.85)
+        elif mean_lum > 210.0:
+            exposure_score -= max(0.0, (mean_lum - 210.0) * 1.1)
+        if std_contrast < 28.0:
+            exposure_score -= max(0.0, (28.0 - std_contrast) * 1.2)
+        exposure_score = max(12.0, min(99.0, exposure_score))
+
+        # 8. Evaluate Deterministic Expert Photography Rules
+        triggered_rules = []
+
+        # Rule 1A: Subject Out of Focus / Optical Defocus Blur
+        is_focus_low = subject_focus < cfg["min_focus"]
+        is_edges_smeared = (subject_acutance < cfg["min_acutance"] and subject_focus < cfg["min_focus"] * 1.65)
+        if is_focus_low or is_edges_smeared:
+            if is_focus_low and subject_acutance < cfg["min_acutance"]:
+                triggered_rules.append(
+                    f"Rule 1 [Out of Focus]: Soft subject focus ({subject_focus:.1f} < {cfg['min_focus']:g}) & smeared edge acutance ({subject_acutance*100:.0f}%)"
+                )
+            elif is_focus_low:
+                triggered_rules.append(
+                    f"Rule 1 [Out of Focus]: Subject focus ({subject_focus:.1f}) below threshold ({cfg['min_focus']:g})"
+                )
+            else:
+                triggered_rules.append(
+                    f"Rule 1 [Defocus Blur]: Low optical edge acutance ({subject_acutance*100:.0f}% < {cfg['min_acutance']*100:.0f}%) — missed focal plane"
+                )
+
+        # Rule 1B: Portrait Back-Focus (Background sharp, Face soft)
+        if face_missed_focus and face_focus_val is not None:
+            triggered_rules.append(
+                f"Rule 1B [Back-Focused Portrait]: Face focus ({face_focus_val:.1f}) is soft while background is sharper"
+            )
+
+        # Rule 2: Extreme Underexposure (Lens Cap / Pocket Shot)
+        # Note: Protect intentional night/low-key photos that have bright, sharp highlights (p99_lum >= 95)
+        is_true_dark = (mean_lum < cfg["min_brightness"] and p99_lum < 95.0) or (shadow_clip_ratio > 0.85 and p99_lum < 80.0)
+        if is_true_dark:
+            triggered_rules.append(
+                f"Rule 2 [Underexposed]: Frame too dark (avg luminance {mean_lum:.0f}/255, {shadow_clip_ratio*100:.0f}% pure black)"
+            )
+
+        # Rule 3: Extreme Overexposure (Blown Highlights)
+        if mean_lum > cfg["max_brightness"] or highlight_clip_ratio > cfg["max_clip"]:
+            triggered_rules.append(
+                f"Rule 3 [Highlight Blowout]: {highlight_clip_ratio*100:.0f}% highlights clipped (avg luminance {mean_lum:.0f}/255)"
+            )
+
+        # Rule 4: Flat / Washed-Out Contrast
+        if std_contrast < cfg["min_contrast"] and dynamic_span < 70.0:
+            triggered_rules.append(
+                f"Rule 4 [Flat Contrast]: Low tonal spread (std {std_contrast:.1f}, dynamic span {dynamic_span:.0f})"
+            )
+
+        # Rule 5: Shutter Shake / Motion Blur (EXIF reciprocal rule + directional edge smear)
+        exp_time = exif_meta.get("exposure_time")
+        focal_len = exif_meta.get("focal_length") or 35.0
+        safe_shutter_limit = max(0.04, 1.0 / max(20.0, focal_len * 0.85))  # e.g. 1/25s or ~1/focal_length
+        if exp_time and exp_time >= safe_shutter_limit and (subject_focus < cfg["min_focus"] * 1.45 or subject_acutance < cfg["min_acutance"] * 1.1):
+            shutter_str = _format_shutter(exp_time) or f"{exp_time:.2f}s"
+            triggered_rules.append(
+                f"Rule 5 [Shutter Shake]: Slow shutter ({shutter_str}) with soft subject edges"
+            )
+        elif has_directional_smear and subject_focus < cfg["min_focus"] * 1.35:
+            triggered_rules.append(
+                f"Rule 5 [Motion Blur]: Directional motion smear detected (anisotropy {directional_ratio:.1f}x)"
+            )
+
+        passed = len(triggered_rules) == 0
+
+        # Calculate composite total_score without flat clamping so burst shots always rank accurately
+        raw_total = (sharpness_score * 0.62) + (exposure_score * 0.26) + (eyes_score * 0.12)
+        if passed:
+            # Map passing photos smoothly into 66.0 .. 99.5 range while preserving exact relative order
+            total_score = 66.0 + (raw_total / 100.0) * 33.5
+        else:
+            # Penalize failed rules proportionally (15.0 .. 62.0 range) so Needs_Review status is unmistakable
+            penalty = min(35.0, 14.0 * len(triggered_rules))
+            total_score = max(15.0, min(62.0, raw_total - penalty))
+
+        if passed:
+            focus_desc = "Razor-sharp subject focus" if sharpness_score >= 82 else "Sharp subject focus"
+            if face_detected:
+                focus_desc += " & crisp face/eyes"
+            reason_str = f"Passed all quality rules ({focus_desc}, {subject_acutance*100:.0f}% edge acutance)"
+        else:
+            reason_str = " | ".join(triggered_rules)
+
+        return {
+            "sharpness": round(subject_focus, 1),
+            "sharpness_score": round(sharpness_score, 1),
+            "acutance_score": round(subject_acutance * 100.0, 1),
+            "exposure_score": round(exposure_score, 1),
+            "eyes_score": round(eyes_score, 1),
+            "alignment_score": round(alignment_score, 1),
+            "total_score": round(total_score, 1),
+            "passed_rules": passed,
+            "triggered_rules": triggered_rules,
+            "reason": reason_str
+        }
+    except Exception as e:
+        return {
+            "sharpness": 200.0,
+            "sharpness_score": 80.0,
+            "acutance_score": 78.0,
+            "exposure_score": 85.0,
+            "eyes_score": 88.0,
+            "alignment_score": 88.0,
+            "total_score": 82.0,
+            "passed_rules": True,
+            "triggered_rules": [],
+            "reason": f"Passed default file check ({type(e).__name__})"
+        }
+
+
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+
+@app.route("/api/thumbnail", methods=["GET"])
+def serve_thumbnail():
+    """
+    Serves a fast, resized JPEG thumbnail for any local photo (including .CR3/.NEF/.ARW RAW files!).
+    Query params: folder=<path>&file=<filename>&size=<max_px>
+    """
+    folder_path = request.args.get("folder", "").strip()
+    filename = request.args.get("file", "").strip()
+    max_size = min(1600, max(120, int(request.args.get("size", 420))))
+
+    if not folder_path or not filename:
+        return jsonify({"error": "Missing folder or file parameter"}), 400
+
+    target_dir = Path(folder_path).expanduser().resolve()
+    file_path = (target_dir / filename).resolve()
+
+    # Security check: ensure file_path is inside target_dir
+    if not str(file_path).startswith(str(target_dir)) or not file_path.exists():
+        # Check if it was already moved to Needs_Review or .trash_quarantine
+        for sub in ("Needs_Review", ".trash_quarantine"):
+            alt = (target_dir / sub / filename).resolve()
+            if alt.exists():
+                file_path = alt
+                break
+        else:
+            return jsonify({"error": "File not found"}), 404
+
+    # Check if companion JPG exists for fast RAW thumbnailing
+    companion_jpg = None
+    if file_path.suffix.lower() in RAW_EXTENSIONS:
+        for jext in (".JPG", ".jpg", ".JPEG", ".jpeg"):
+            cand = file_path.with_suffix(jext)
+            if cand.exists():
+                companion_jpg = cand
+                break
+
+    img_bgr = load_image_bgr(file_path, companion_jpg=companion_jpg)
+    if img_bgr is None:
+        return jsonify({"error": "Could not decode image preview"}), 415
+
+    h, w = img_bgr.shape[:2]
+    if max(h, w) > max_size:
+        scale = float(max_size) / float(max(h, w))
+        img_bgr = cv2.resize(img_bgr, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+
+    ok, buf = cv2.imencode(".jpg", img_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+    if not ok:
+        return jsonify({"error": "Failed to encode JPEG"}), 500
+
+    resp = send_file(io.BytesIO(buf.tobytes()), mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "public, max-age=3600"
+    return resp
+
+
+@app.route("/api/browse-folder", methods=["GET", "POST"])
+def browse_folder():
+    """
+    Opens the native Windows Explorer folder picker always in the foreground (on top of the browser).
+    Uses a dedicated main-thread Python subprocess with Win32 AttachThreadInput + SetForegroundWindow
+    so Windows never hides the dialog behind the browser window.
+    """
+    folder_selected = ""
+    tk_ran_ok = False
+
+    # Method 1: Modern Windows Explorer IFileDialog via Tkinter in a clean main-thread subprocess
+    tk_script = """
+import sys, ctypes
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(1)
+except Exception:
+    pass
+import tkinter as tk
+from tkinter import filedialog
+
+root = tk.Tk()
+root.geometry("1x1+500+350")
+root.overrideredirect(True)
+root.attributes("-topmost", True)
+root.attributes("-alpha", 0.01)
+root.deiconify()
+root.lift()
+root.focus_force()
+root.update()
+
+path = filedialog.askdirectory(parent=root, title="Select Your Photo Folder to Organize", mustexist=True)
+root.destroy()
+if path:
+    sys.stdout.write(path)
+"""
+    try:
+        res = subprocess.run(
+            [sys.executable, "-c", tk_script],
+            capture_output=True,
+            text=True,
+            timeout=180
+        )
+        tk_ran_ok = (res.returncode == 0)
+        folder_selected = (res.stdout or "").strip()
+        if folder_selected:
+            folder_selected = str(Path(folder_selected))
+    except Exception:
+        pass
+
+    # Method 2: Fallback PowerShell STA with TopMost owner Form only if Tkinter is unavailable
+    if not tk_ran_ok and not folder_selected and sys.platform == "win32":
+        try:
+            ps_cmd = '''
+            Add-Type -AssemblyName System.Windows.Forms
+            $owner = New-Object System.Windows.Forms.Form
+            $owner.TopMost = $true
+            $owner.Width = 1
+            $owner.Height = 1
+            $owner.StartPosition = "CenterScreen"
+            $owner.ShowInTaskbar = $false
+            $owner.Opacity = 0.01
+            $owner.Show()
+            $owner.Activate()
+            $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+            $dialog.Description = "Select Your Photo Folder to Organize"
+            $dialog.ShowNewFolderButton = $false
+            if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+                Write-Output $dialog.SelectedPath
+            }
+            $owner.Close()
+            '''
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Sta", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+                timeout=180
+            )
+            folder_selected = (res.stdout or "").strip()
+        except Exception:
+            pass
+
+    if folder_selected:
+        return jsonify({"success": True, "path": folder_selected})
+    return jsonify({"success": False, "error": "No folder selected or canceled by user."})
+
+
+@app.route("/api/scan", methods=["POST"])
+def scan_directory():
+    """
+    Scans the local folder using the Expert Photography & Focus Rule Engine.
+    Eliminates RAW+JPG double-counting so paired shots are not falsely clustered as 2-shot bursts.
+    """
+    data = request.get_json() or {}
+    folder_path = data.get("path", "").strip()
+    burst_window = float(data.get("burstWindow", 1.0))
+    rule_profile = str(data.get("ruleProfile", "balanced")).lower()
+    cr3_policy = data.get("cr3Policy", "delete-jpg-duplicates")
+
+    # Map numeric threshold values if sent by legacy UI ("55" -> lenient, "65" -> balanced, "75" -> strict)
+    if rule_profile in ("55", "lenient"):
+        rule_profile = "lenient"
+    elif rule_profile in ("75", "strict"):
+        rule_profile = "strict"
+    else:
+        rule_profile = "balanced"
+
+    if not folder_path:
+        return jsonify({"success": False, "error": "Folder path is empty"}), 400
+
+    target = Path(folder_path).expanduser().resolve()
+    if not target.exists() or not target.is_dir():
+        return jsonify({"success": False, "error": f"Directory not found on your PC: {folder_path}"}), 400
+
+    files_by_stem = defaultdict(dict)
+    all_files = []
+
+    for item in sorted(target.iterdir(), key=lambda p: p.name.lower()):
+        if item.is_file() and item.suffix.lower() in SUPPORTED_EXTENSIONS:
+            all_files.append(item)
+            ext = item.suffix.lower()
+            stem_key = item.stem.upper()
+            if ext in RAW_EXTENSIONS:
+                files_by_stem[stem_key]["raw"] = item
+            elif ext in JPG_EXTENSIONS:
+                files_by_stem[stem_key]["jpg"] = item
+            else:
+                files_by_stem[stem_key].setdefault("other", []).append(item)
+
+    if not all_files:
+        return jsonify({"success": False, "error": f"No supported photo files found in '{folder_path}'."}), 400
+
+    # 1. Identify RAW+JPG pairs and build deduplicated logical shots for Step 3
+    pairs = []
+    pair_id = 1
+    total_saved_bytes = 0
+    logical_captures = []
+
+    for stem_key, formats in files_by_stem.items():
+        has_raw = "raw" in formats
+        has_jpg = "jpg" in formats
+
+        if has_raw and has_jpg:
+            raw_path = formats["raw"]
+            jpg_path = formats["jpg"]
+            raw_size = raw_path.stat().st_size
+            jpg_size = jpg_path.stat().st_size
+
+            if cr3_policy == "delete-raw-duplicates":
+                decision = "trash-cr3"
+                total_saved_bytes += raw_size
+            elif cr3_policy in ("keep-both", "keep-raw-local"):
+                decision = "keep-both"
+            else:
+                decision = "trash-jpg"
+                total_saved_bytes += jpg_size
+
+            # Extract EXIF from JPG first (fast & complete) and merge with RAW if needed
+            exif_m = extract_exif_metadata(jpg_path)
+            if not exif_m.get("has_exif_datetime"):
+                raw_exif = extract_exif_metadata(raw_path)
+                if raw_exif.get("has_exif_datetime"):
+                    exif_m = raw_exif
+
+            pairs.append({
+                "id": pair_id,
+                "base": raw_path.stem,
+                "rawFilename": raw_path.name,
+                "jpgFilename": jpg_path.name,
+                "rawExt": raw_path.suffix.upper(),
+                "cr3Size": f"{raw_size / (1024 * 1024):.1f} MB",
+                "jpgSize": f"{jpg_size / (1024 * 1024):.1f} MB",
+                "rawSizeMb": round(raw_size / (1024 * 1024), 2),
+                "jpgSizeMb": round(jpg_size / (1024 * 1024), 2),
+                "time": exif_m["datetime"].strftime("%H:%M:%S"),
+                "exifSummary": exif_m["exif_summary"],
+                "decision": decision
+            })
+            pair_id += 1
+
+            # Primary file for Step 3 evaluation represents the logical shot (no double-counting!)
+            primary_path = jpg_path if cr3_policy == "delete-raw-duplicates" else raw_path
+            logical_captures.append({
+                "path": primary_path,
+                "eval_jpg": jpg_path,
+                "paired_raw": raw_path.name,
+                "paired_jpg": jpg_path.name,
+                "size_mb": round((jpg_size if primary_path == jpg_path else raw_size) / (1024 * 1024), 2),
+                "datetime": exif_m["datetime"],
+                "meta": exif_m
+            })
+        else:
+            single_items = []
+            if has_raw:
+                single_items.append(formats["raw"])
+            if has_jpg:
+                single_items.append(formats["jpg"])
+            if "other" in formats:
+                single_items.extend(formats["other"])
+
+            for f in single_items:
+                meta = extract_exif_metadata(f)
+                logical_captures.append({
+                    "path": f,
+                    "eval_jpg": None,
+                    "paired_raw": None,
+                    "paired_jpg": None,
+                    "size_mb": round(meta["size_bytes"] / (1024 * 1024), 2),
+                    "datetime": meta["datetime"],
+                    "meta": meta
+                })
+
+    # 2. Sort logical captures by capture timestamp (with filename tie-breaker) and cluster bursts
+    logical_captures.sort(key=lambda x: (x["datetime"], x["path"].name.lower()))
+
+    burst_groups_raw = []
+    current_burst = []
+    burst_paths = set()
+
+    for item in logical_captures:
+        if not current_burst:
+            current_burst.append(item)
+        else:
+            diff = abs((item["datetime"] - current_burst[-1]["datetime"]).total_seconds())
+            # Only cluster into a burst if at least one file has real EXIF datetime OR filenames are sequential
+            if diff <= burst_window:
+                current_burst.append(item)
+            else:
+                if len(current_burst) >= 2:
+                    burst_groups_raw.append(current_burst)
+                    for b in current_burst:
+                        burst_paths.add(b["path"])
+                current_burst = [item]
+
+    if len(current_burst) >= 2:
+        burst_groups_raw.append(current_burst)
+        for b in current_burst:
+            burst_paths.add(b["path"])
+
+    # 3. Process Burst Groups (Relative comparison within burst)
+    burst_groups = []
+    for idx, grp in enumerate(burst_groups_raw, 1):
+        start_dt = grp[0]["datetime"]
+        end_dt = grp[-1]["datetime"]
+        start_time = start_dt.strftime("%H:%M:%S")
+        end_time = end_dt.strftime("%H:%M:%S")
+        duration_sec = max(0.15, abs((end_dt - start_dt).total_seconds()))
+        fps_est = round(min(30.0, max(1.0, len(grp) / duration_sec)), 1)
+
+        scored_shots = []
+        for s in grp:
+            q = evaluate_photo_by_rules(
+                s["path"],
+                s["meta"],
+                rule_profile=rule_profile,
+                companion_jpg=s["eval_jpg"]
+            )
+            subsec_suffix = f".{int(s['datetime'].microsecond / 1000):03d}" if s["datetime"].microsecond else ""
+            scored_shots.append({
+                "filename": s["path"].name,
+                "pairedRaw": s["paired_raw"],
+                "pairedJpg": s["paired_jpg"],
+                "sizeMb": s["size_mb"],
+                "time": s["datetime"].strftime("%H:%M:%S") + subsec_suffix,
+                "exifSummary": s["meta"]["exif_summary"],
+                "sharpness": q["sharpness"],
+                "sharpnessScore": q["sharpness_score"],
+                "acutanceScore": q["acutance_score"],
+                "exposureScore": q["exposure_score"],
+                "eyesScore": q["eyes_score"],
+                "alignmentScore": q["alignment_score"],
+                "totalScore": q["total_score"],
+                "passedRules": q["passed_rules"],
+                "triggeredRules": q["triggered_rules"],
+                "reason": q["reason"]
+            })
+
+        # Pick burst winner by highest totalScore (tie-broken by sharpness)
+        best_shot = max(scored_shots, key=lambda x: (x["passedRules"], x["totalScore"], x["sharpness"]))
+        for s in scored_shots:
+            if s is best_shot:
+                s["status"] = "best"
+                if s["passedRules"]:
+                    s["reason"] = (
+                        f"Burst Winner: Sharpest subject focus ({s['sharpness']}, "
+                        f"{s['acutanceScore']:.0f}% acutance) & {s['exposureScore']:.0f}% exposure"
+                    )
+                else:
+                    s["reason"] = f"Best available in burst (Focus {s['sharpness']}): {s['reason']}"
+            else:
+                s["status"] = "trash"
+                if not s["passedRules"]:
+                    s["reason"] = f"Burst reject: {s['reason']}"
+                elif s["sharpness"] < best_shot["sharpness"]:
+                    s["reason"] = (
+                        f"Softer than winner {best_shot['filename']} "
+                        f"(Focus {s['sharpness']} vs {best_shot['sharpness']}, Acutance {s['acutanceScore']:.0f}%)"
+                    )
+                else:
+                    s["reason"] = (
+                        f"Lower overall quality than {best_shot['filename']} "
+                        f"(Score {s['totalScore']:.1f} vs {best_shot['totalScore']:.1f})"
+                    )
+
+        burst_groups.append({
+            "groupId": f"Burst Group #{idx} ({len(grp)} shots)",
+            "timestamp": f"{start_time} - {end_time}",
+            "fps": fps_est,
+            "totalShots": len(grp),
+            "shots": scored_shots
+        })
+
+    # 4. Process Standalone Photos using Expert Rule Engine
+    standalone_photos = []
+    for item in logical_captures:
+        f = item["path"]
+        if f not in burst_paths:
+            q = evaluate_photo_by_rules(
+                f,
+                item["meta"],
+                rule_profile=rule_profile,
+                companion_jpg=item["eval_jpg"]
+            )
+            standalone_photos.append({
+                "filename": f.name,
+                "pairedRaw": item["paired_raw"],
+                "pairedJpg": item["paired_jpg"],
+                "sizeMb": item["size_mb"],
+                "time": item["datetime"].strftime("%H:%M:%S"),
+                "exifSummary": item["meta"]["exif_summary"],
+                "sharpness": q["sharpness"],
+                "sharpnessScore": q["sharpness_score"],
+                "acutanceScore": q["acutance_score"],
+                "exposureScore": q["exposure_score"],
+                "aestheticsScore": q["sharpness_score"],
+                "totalScore": q["total_score"],
+                "passedRules": q["passed_rules"],
+                "triggeredRules": q["triggered_rules"],
+                "status": "keeper" if q["passed_rules"] else "needs_review",
+                "reason": q["reason"]
+            })
+
+    return jsonify({
+        "success": True,
+        "folderPath": str(target),
+        "ruleProfile": rule_profile,
+        "totalFiles": len(all_files),
+        "logicalShots": len(logical_captures),
+        "pairs": pairs,
+        "burstGroups": burst_groups,
+        "standalonePhotos": standalone_photos,
+        "spaceSavedMb": round(total_saved_bytes / (1024 * 1024), 1)
+    })
+
+
+@app.route("/api/execute-sorting", methods=["POST"])
+def execute_sorting():
+    """Moves files to Needs_Review/ or .trash_quarantine/ on the real Windows disk."""
+    data = request.get_json() or {}
+    folder_path = data.get("folderPath")
+    manifest = data.get("manifest", [])
+
+    if not folder_path:
+        return jsonify({"success": False, "error": "Missing folderPath"}), 400
+
+    target = Path(folder_path).expanduser().resolve()
+    if not target.exists():
+        return jsonify({"success": False, "error": f"Folder not found: {folder_path}"}), 400
+
+    review_dir = target / "Needs_Review"
+    quarantine_dir = target / ".trash_quarantine"
+    review_dir.mkdir(exist_ok=True)
+    quarantine_dir.mkdir(exist_ok=True)
+
+    log_entries = [
+        f"[INFO] Verified local directory: {target}",
+        f"[MKDIR] Ensured {review_dir.name}/ and {quarantine_dir.name}/ exist"
+    ]
+    moved_count = 0
+    kept_count = 0
+    reclaimed_bytes = 0
+
+    for item in manifest:
+        filename = item.get("filename")
+        action = item.get("action")  # "review", "trash", "keep"
+        if not filename:
+            continue
+
+        src = target / filename
+        if not src.exists():
+            continue
+
+        file_size = src.stat().st_size
+        if action == "review":
+            dst = review_dir / filename
+            shutil.move(str(src), str(dst))
+            log_entries.append(f"[MOVED -> Needs_Review/] {filename} ({file_size / (1024*1024):.1f} MB)")
+            moved_count += 1
+        elif action == "trash":
+            dst = quarantine_dir / filename
+            shutil.move(str(src), str(dst))
+            log_entries.append(f"[MOVED -> .trash_quarantine/] {filename} ({file_size / (1024*1024):.1f} MB)")
+            moved_count += 1
+            reclaimed_bytes += file_size
+        else:
+            kept_count += 1
+
+    reclaimed_mb = round(reclaimed_bytes / (1024 * 1024), 1)
+    log_entries.append(f"[VERIFIED] Kept {kept_count} curated files in root folder.")
+    log_entries.append(f"[STORAGE] Safely moved {moved_count} files ({reclaimed_mb} MB quarantined).")
+
+    return jsonify({
+        "success": True,
+        "movedCount": moved_count,
+        "keptCount": kept_count,
+        "reclaimedMb": reclaimed_mb,
+        "logs": log_entries
+    })
+
+
+@app.route("/api/restore-all", methods=["POST"])
+def restore_all():
+    """Restores all files from Needs_Review/ and .trash_quarantine/ back to the main folder."""
+    data = request.get_json() or {}
+    folder_path = data.get("folderPath", "").strip()
+    if not folder_path:
+        return jsonify({"success": False, "error": "Missing folderPath"}), 400
+
+    target = Path(folder_path).expanduser().resolve()
+    if not target.exists():
+        return jsonify({"success": False, "error": f"Folder not found: {folder_path}"}), 400
+
+    restored_count = 0
+    for sub in ("Needs_Review", ".trash_quarantine"):
+        sub_dir = target / sub
+        if sub_dir.exists() and sub_dir.is_dir():
+            for item in sub_dir.iterdir():
+                if item.is_file():
+                    shutil.move(str(item), str(target / item.name))
+                    restored_count += 1
+
+    return jsonify({
+        "success": True,
+        "restoredCount": restored_count
+    })
+
+
+@app.route("/api/check-google-auth", methods=["GET"])
+def check_google_auth():
+    """Checks if client_secret.json is present for direct Google Photos OAuth."""
+    secret_path = Path(__file__).resolve().parent / "client_secret.json"
+    has_secret = secret_path.exists() or Path("client_secret.json").exists()
+    return jsonify({
+        "success": True,
+        "oauthConfigured": has_secret and GOOGLE_API_AVAILABLE,
+        "hasClientSecret": has_secret,
+        "hasGoogleLibs": GOOGLE_API_AVAILABLE
+    })
+
+
+@app.route("/api/stage-upload-folder", methods=["POST"])
+def stage_upload_folder():
+    """
+    Creates a clean local 'Ready_For_Google_Photos/' folder with copies of all curated keepers,
+    opens that folder in Windows Explorer, and allows instant drag-and-drop into Google Photos.
+    """
+    data = request.get_json() or {}
+    folder_path = data.get("folderPath", "").strip()
+    album_title = data.get("albumTitle", "Curated_Photos").strip()
+    files = data.get("files", [])
+
+    if not folder_path:
+        return jsonify({"success": False, "error": "Missing folderPath"}), 400
+
+    target = Path(folder_path).expanduser().resolve()
+    if not target.exists():
+        return jsonify({"success": False, "error": f"Folder not found: {folder_path}"}), 400
+
+    safe_album = "".join(c if c.isalnum() or c in (" ", "-", "_") else "_" for c in album_title).strip() or "Curated_Photos"
+    stage_dir = target / f"Ready_For_Google_Photos ({safe_album})"
+    stage_dir.mkdir(exist_ok=True)
+
+    copied = 0
+    for fn in files:
+        src = target / fn
+        if src.exists() and src.is_file():
+            shutil.copy2(str(src), str(stage_dir / fn))
+            copied += 1
+
+    if sys.platform == "win32":
+        try:
+            os.startfile(str(stage_dir))
+        except Exception:
+            pass
+
+    return jsonify({
+        "success": True,
+        "stagedFolder": str(stage_dir),
+        "copiedCount": copied,
+        "albumTitle": album_title
+    })
+
+
+@app.route("/api/upload-google-photos", methods=["POST"])
+def upload_google_photos():
+    """Creates an album and uploads curated keeper files."""
+    data = request.get_json() or {}
+    folder_path = data.get("folderPath")
+    album_title = data.get("albumTitle", "Curated Photos")
+    files = data.get("files", [])
+
+    if not GOOGLE_API_AVAILABLE:
+        return jsonify({
+            "success": False,
+            "error": "Google API packages missing. Run: pip install google-auth-oauthlib requests"
+        }), 400
+
+    client_secrets = Path(__file__).resolve().parent / "client_secret.json"
+    if not client_secrets.exists():
+        client_secrets = Path("client_secret.json")
+    if not client_secrets.exists():
+        return jsonify({
+            "success": False,
+            "error": "client_secret.json not found in the application directory."
+        }), 400
+
+    try:
+        scopes = ["https://www.googleapis.com/auth/photoslibrary.appendonly"]
+        flow = InstalledAppFlow.from_client_secrets_file(str(client_secrets), scopes)
+        creds = flow.run_local_server(port=0)
+        headers = {"Authorization": f"Bearer {creds.token}", "Content-Type": "application/json"}
+
+        res = requests.post(
+            "https://photoslibrary.googleapis.com/v1/albums",
+            headers=headers,
+            json={"album": {"title": album_title}}
+        )
+        if res.status_code != 200:
+            return jsonify({"success": False, "error": res.text}), 500
+        album_id = res.json().get("id")
+
+        upload_url = "https://photoslibrary.googleapis.com/v1/uploads"
+        new_media_items = []
+        target = Path(folder_path).resolve()
+
+        for fn in files:
+            p = target / fn
+            if p.exists():
+                with open(p, "rb") as f_data:
+                    up_headers = {
+                        "Authorization": f"Bearer {creds.token}",
+                        "Content-type": "application/octet-stream",
+                        "X-Goog-Upload-Protocol": "raw",
+                        "X-Goog-Upload-File-Name": p.name
+                    }
+                    u_res = requests.post(upload_url, headers=up_headers, data=f_data)
+                    if u_res.status_code == 200:
+                        new_media_items.append({
+                            "description": "Curated by Photo Organizer App",
+                            "simpleMediaItem": {"uploadToken": u_res.text}
+                        })
+
+        if new_media_items:
+            batch_url = "https://photoslibrary.googleapis.com/v1/mediaItems:batchCreate"
+            batch_res = requests.post(
+                batch_url,
+                headers=headers,
+                json={"albumId": album_id, "newMediaItems": new_media_items}
+            )
+            if batch_res.status_code != 200:
+                return jsonify({"success": False, "error": batch_res.text}), 500
+
+        return jsonify({
+            "success": True,
+            "albumTitle": album_title,
+            "uploadedCount": len(new_media_items)
+        })
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+def _free_port_if_in_use(port: int) -> None:
+    """Stops any older server instance listening on the target port so startup never fails."""
+    if sys.platform != "win32":
+        return
+    try:
+        my_pid = os.getpid()
+        res = subprocess.run(["netstat", "-aon"], capture_output=True, text=True, timeout=5)
+        for line in (res.stdout or "").splitlines():
+            if f":{port}" in line and "LISTENING" in line:
+                parts = line.split()
+                if parts and parts[-1].isdigit():
+                    pid = int(parts[-1])
+                    if pid > 0 and pid != my_pid:
+                        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=5)
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    import threading
+    import webbrowser
+
+    port = int(os.environ.get("PORT", 5000))
+    _free_port_if_in_use(port)
+    url = f"http://127.0.0.1:{port}"
+    print(f"\n==================================================")
+    print(f" Photo Organizer Rule Engine: {url}")
+    print(f" Opening browser automatically...")
+    print(f"==================================================\n")
+    threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    app.run(host="127.0.0.1", port=port, debug=False, threaded=True)

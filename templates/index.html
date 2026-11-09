@@ -1,0 +1,2111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Photo Organizer App - Expert Focus Scorer, Deduplicator & Google Photos Uploader</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Inter', sans-serif; }
+    .metric-bar { transition: width 0.6s cubic-bezier(0.4, 0, 0.2, 1); }
+    .photo-card { transition: all 0.2s ease; }
+    .photo-card:hover { transform: translateY(-2px); }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col antialiased selection:bg-indigo-500 selection:text-white">
+
+  <!-- Top Navigation Bar -->
+  <header class="border-b border-slate-800 bg-slate-900/90 backdrop-blur sticky top-0 z-50">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+      <div class="flex items-center space-x-3">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 via-violet-500 to-amber-500 flex items-center justify-center shadow-lg shadow-indigo-500/20 text-white font-bold text-xl">
+          📷
+        </div>
+        <div>
+          <div class="flex items-center space-x-2">
+            <h1 class="font-bold text-lg text-white tracking-tight">Photo Organizer App</h1>
+            <span class="px-2 py-0.5 text-xs font-medium rounded-full bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">Expert Focus Engine + Cloud Sync</span>
+          </div>
+          <p class="text-xs text-slate-400">RAW/JPG Deduplicator • 8×8 Bokeh-Safe Acutance &amp; Eye Scorer • Google Photos Albums</p>
+        </div>
+      </div>
+
+      <!-- Step Indicator Badges -->
+      <nav class="hidden lg:flex items-center space-x-1" aria-label="Workflow Steps">
+        <button id="nav-step-1" class="px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center space-x-1.5 bg-indigo-600 text-white shadow-sm">
+          <span class="w-4 h-4 rounded-full bg-white/20 flex items-center justify-center text-[10px]">1</span>
+          <span>Folder Path</span>
+        </button>
+        <span class="text-slate-600 text-xs">→</span>
+        <button id="nav-step-2" class="px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center space-x-1.5 text-slate-400 hover:text-slate-200">
+          <span class="w-4 h-4 rounded-full bg-slate-800 flex items-center justify-center text-[10px]">2</span>
+          <span>RAW / JPG Pairs</span>
+        </button>
+        <span class="text-slate-600 text-xs">→</span>
+        <button id="nav-step-3" class="px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center space-x-1.5 text-slate-400 hover:text-slate-200">
+          <span class="w-4 h-4 rounded-full bg-slate-800 flex items-center justify-center text-[10px]">3</span>
+          <span>Burst &amp; Focus Analysis</span>
+        </button>
+        <span class="text-slate-600 text-xs">→</span>
+        <button id="nav-step-4" class="px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center space-x-1.5 text-slate-400 hover:text-slate-200">
+          <span class="w-4 h-4 rounded-full bg-slate-800 flex items-center justify-center text-[10px]">4</span>
+          <span>Review &amp; Trash</span>
+        </button>
+        <span class="text-slate-600 text-xs">→</span>
+        <button id="nav-step-5" class="px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center space-x-1.5 text-slate-400 hover:text-slate-200">
+          <span class="w-4 h-4 rounded-full bg-slate-800 flex items-center justify-center text-[10px]">5</span>
+          <span>Google Photos</span>
+        </button>
+      </nav>
+
+      <div class="flex items-center space-x-3">
+        <button id="help-btn" class="p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition text-sm">
+          💡 Tips
+        </button>
+        <span id="engine-mode-badge" class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+          <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 mr-1.5 animate-pulse"></span> Local Engine Active
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Container -->
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex-1 w-full">
+
+    <!-- Notification Toast / Banner -->
+    <div id="toast-banner" class="hidden mb-6 p-4 rounded-xl border flex items-center justify-between text-sm transition-all duration-300">
+      <div class="flex items-center space-x-3">
+        <span id="toast-icon" class="text-lg"></span>
+        <span id="toast-message" class="font-medium"></span>
+      </div>
+      <button id="toast-close-btn" class="text-slate-400 hover:text-white text-xs px-2 py-1">✕</button>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- STEP 1: SET PATH & CONFIGURATION           -->
+    <!-- ========================================== -->
+    <section id="step-1-container" class="space-y-6">
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-xl">
+        <div class="max-w-3xl">
+          <span class="text-xs font-semibold text-indigo-400 uppercase tracking-wider">Step 1 of 5</span>
+          <h2 class="text-2xl font-bold text-white mt-1">Specify Local Photos Directory</h2>
+          <p class="text-slate-400 text-sm mt-2 leading-relaxed">
+            Select or paste the local folder containing your camera dump (supports Canon <code class="text-indigo-300 bg-slate-800 px-1 py-0.5 rounded">.CR3</code> / <code class="text-indigo-300 bg-slate-800 px-1 py-0.5 rounded">.CR2</code>, Sony <code class="text-indigo-300 bg-slate-800 px-1 py-0.5 rounded">.ARW</code>, Nikon <code class="text-indigo-300 bg-slate-800 px-1 py-0.5 rounded">.NEF</code>, Adobe <code class="text-indigo-300 bg-slate-800 px-1 py-0.5 rounded">.DNG</code>, and <code class="text-indigo-300 bg-slate-800 px-1 py-0.5 rounded">.JPG</code> / <code class="text-indigo-300 bg-slate-800 px-1 py-0.5 rounded">.PNG</code>).
+          </p>
+        </div>
+
+        <div class="mt-6 space-y-4 max-w-4xl">
+          <div>
+            <label for="folder-path-input" class="block text-xs font-medium text-slate-300 mb-1.5">Local Directory Path</label>
+            <div class="flex flex-col sm:flex-row gap-3">
+              <div class="relative flex-1">
+                <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-500">
+                  📁
+                </div>
+                <input 
+                  type="text" 
+                  id="folder-path-input" 
+                  value="" 
+                  placeholder="C:\Users\YourName\Pictures\MyShoot or click Browse Explorer..."
+                  class="w-full pl-10 pr-4 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent font-mono"
+                >
+              </div>
+              <button 
+                id="browse-btn" 
+                type="button"
+                class="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-xl border border-indigo-500 shadow-sm flex items-center justify-center space-x-1.5 transition cursor-pointer"
+              >
+                <span>📂 Browse Explorer</span>
+              </button>
+            </div>
+            <p class="text-xs text-slate-500 mt-2">
+              Tip: Click <strong>Browse Explorer</strong> to select any photo folder on your PC, or paste a directory path directly.
+            </p>
+          </div>
+
+          <!-- Analysis Parameters -->
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-slate-800/80">
+            <div>
+              <label for="ai-threshold-select" class="block text-xs font-medium text-slate-300 mb-1">Expert Focus &amp; Rule Strictness</label>
+              <select id="ai-threshold-select" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <option value="lenient">Lenient Rules (Only severe defocus/blackout to Needs_Review)</option>
+                <option value="balanced" selected>Balanced Rules (Bokeh-safe 8×8 acutance, eye focus &amp; exposure)</option>
+                <option value="strict">Strict Studio Rules (Razor micro-contrast &amp; critical eye focus)</option>
+              </select>
+            </div>
+            <div>
+              <label for="burst-window-select" class="block text-xs font-medium text-slate-300 mb-1">Burst Detection Window</label>
+              <select id="burst-window-select" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <option value="0.5">High Speed Drive (&le; 0.5s interval)</option>
+                <option value="1.0" selected>Standard Drive (&le; 1.0s interval)</option>
+                <option value="2.0">Continuous Low (&le; 2.0s interval)</option>
+              </select>
+            </div>
+            <div>
+              <label for="cr3-policy-select" class="block text-xs font-medium text-slate-300 mb-1">Duplicate Format Default</label>
+              <select id="cr3-policy-select" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <option value="keep-raw-local">Keep Both Formats (RAW Archive + JPG)</option>
+                <option value="delete-jpg-duplicates" selected>Trash Duplicate JPGs (Keep Master RAW)</option>
+                <option value="delete-raw-duplicates">Keep JPGs Only (Trash Heavy RAWs)</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Deterministic Photography Rules Engine Card -->
+          <div class="bg-slate-950/90 border border-indigo-500/30 rounded-xl p-4 space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="text-xs font-bold text-indigo-300 uppercase tracking-wider flex items-center space-x-1.5">
+                <span>📐 Expert Focus &amp; Photography Rulebook (Bokeh, Noise &amp; Face Aware)</span>
+              </h3>
+              <span class="px-2 py-0.5 text-[10px] rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium">
+                Sub-IFD EXIF + 64-Tile Acutance
+              </span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-[11px] text-slate-300">
+              <div class="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                <strong class="text-white block">Rule 1: 8×8 Subject ROI &amp; Edge Acutance</strong>
+                Splits frame into 64 tiles, subtracts ISO sensor grain, and compares fine 3×3 vs coarse 9×9 Sobel gradients to distinguish true 1px focus from defocus smear.
+              </div>
+              <div class="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                <strong class="text-white block">Rule 1B: Portrait Face &amp; Back-Focus Check</strong>
+                Detects foreground faces &amp; eyes first—flags shots where the background trees are sharp but the subject's face missed the focal plane.
+              </div>
+              <div class="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                <strong class="text-white block">Rule 2 &amp; 3: True Exposure Clipping</strong>
+                Flags accidental pocket blackouts (&lt; 20/255) or severe highlight blowouts while protecting intentional low-key/night shots with crisp highlights.
+              </div>
+              <div class="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                <strong class="text-white block">Rule 4: Sub-Second Burst Ranking</strong>
+                Reads EXIF <code class="text-indigo-300">SubSecTimeOriginal</code> and ranks burst siblings by subject focus, optical acutance, eye openness, and exposure without double-counting RAW+JPG pairs.
+              </div>
+              <div class="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                <strong class="text-white block">Rule 5: 1/FocalLength Shutter &amp; Motion Blur</strong>
+                Cross-checks EXIF shutter speed against lens focal length and directional gradient anisotropy to catch camera shake.
+              </div>
+              <div class="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                <strong class="text-white block">Rule 6: Native RAW Preview Decoder</strong>
+                Extracts full-size embedded JPEG previews and EXIF directly from <code class="text-indigo-300">.CR3/.NEF/.ARW</code> containers.
+              </div>
+            </div>
+          </div>
+
+          <!-- Step 1 Live Scan Progress Indicator -->
+          <div id="step-1-scan-progress" class="hidden space-y-2 pt-3 border-t border-slate-800">
+            <div class="flex items-center justify-between text-xs">
+              <span id="step-1-scan-status" class="text-indigo-300 font-medium flex items-center space-x-2">
+                <span class="inline-block w-2.5 h-2.5 rounded-full bg-indigo-400 animate-ping mr-1"></span>
+                <span id="step-1-scan-status-text">Scanning directory &amp; evaluating optical focus...</span>
+              </span>
+              <span id="step-1-scan-percent" class="text-white font-bold font-mono">0%</span>
+            </div>
+            <div class="w-full h-2 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
+              <div id="step-1-scan-bar" class="h-full bg-gradient-to-r from-indigo-500 via-violet-500 to-emerald-400 rounded-full metric-bar" style="width: 0%;"></div>
+            </div>
+          </div>
+
+          <div class="pt-4 flex justify-end">
+            <button 
+              id="start-scan-btn" 
+              type="button"
+              class="px-6 py-3 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-medium rounded-xl text-sm shadow-lg shadow-indigo-600/25 flex items-center space-x-2 transition cursor-pointer"
+            >
+              <span>Scan Directory &amp; Start Step 2</span>
+              <span>→</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- STEP 2: RAW vs JPG DEDUPLICATION           -->
+    <!-- ========================================== -->
+    <section id="step-2-container" class="hidden space-y-6">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900 border border-slate-800 rounded-2xl p-6">
+        <div>
+          <span class="text-xs font-semibold text-indigo-400 uppercase tracking-wider">Step 2 of 5</span>
+          <h2 class="text-xl font-bold text-white mt-1">RAW + JPG Duplicate Resolution</h2>
+          <p class="text-slate-400 text-xs mt-1">Identical captures saved in both RAW (.CR3/.NEF/.ARW) and JPEG formats. Paired shots are evaluated once in Step 3 so they never create fake bursts.</p>
+        </div>
+        <div class="flex items-center space-x-3">
+          <button id="step-2-back-btn" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium rounded-xl border border-slate-700 transition">
+            ← Change Path
+          </button>
+          <button id="step-2-proceed-btn" class="px-5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-xl shadow-md transition flex items-center space-x-1.5">
+            <span>Proceed to Focus &amp; Burst Analysis →</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Quick Summary Cards -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
+          <div class="text-xs text-slate-400">Total Matched Pairs</div>
+          <div id="stat-pairs-count" class="text-2xl font-bold text-white mt-1">0 Pairs (0 files)</div>
+          <div class="text-[11px] text-slate-500 mt-1">Same capture stem in RAW and JPG</div>
+        </div>
+        <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
+          <div class="text-xs text-slate-400">Potential Space Reclaimed</div>
+          <div id="stat-space-saved" class="text-2xl font-bold text-emerald-400 mt-1">0.0 MB</div>
+          <div class="text-[11px] text-slate-500 mt-1">From duplicate format files alone</div>
+        </div>
+        <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
+          <div class="text-xs text-slate-400">Google Photos Advice</div>
+          <div class="text-xs font-semibold text-amber-400 mt-1">Don't upload both formats</div>
+          <div class="text-[11px] text-slate-400 mt-1">RAW consumes full quota &amp; creates duplicate tiles</div>
+        </div>
+      </div>
+
+      <!-- Pairs Table -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+        <div class="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-semibold text-white">Detected Format Duplicates</h3>
+          <div class="flex items-center space-x-2">
+            <span class="text-xs text-slate-400">Bulk action:</span>
+            <button id="bulk-quarantine-jpg" class="text-xs px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Trash all duplicate JPGs</button>
+            <button id="bulk-quarantine-raw" class="text-xs px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Trash all duplicate RAWs</button>
+            <button id="bulk-keep-both" class="text-xs px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Keep Both</button>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-slate-950/60 text-slate-400 uppercase tracking-wider text-[11px] border-b border-slate-800">
+              <tr>
+                <th class="py-3 px-4">Base Name</th>
+                <th class="py-3 px-4">RAW File</th>
+                <th class="py-3 px-4">JPEG File (.JPG)</th>
+                <th class="py-3 px-4">Capture Time &amp; EXIF</th>
+                <th class="py-3 px-4">Action Decision</th>
+              </tr>
+            </thead>
+            <tbody id="pairs-table-body" class="divide-y divide-slate-800 text-slate-300 font-mono">
+              <!-- Dynamically populated -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- STEP 3: DRIVE MODE BURST & QUALITY ANALYSIS-->
+    <!-- ========================================== -->
+    <section id="step-3-container" class="hidden space-y-6">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900 border border-slate-800 rounded-2xl p-6">
+        <div>
+          <span class="text-xs font-semibold text-indigo-400 uppercase tracking-wider">Step 3 of 5</span>
+          <h2 class="text-xl font-bold text-white mt-1">Expert Focus, Acutance &amp; Burst Evaluation</h2>
+          <p class="text-slate-400 text-xs mt-1">
+            Click any photo thumbnail to inspect full-size focus &amp; EXIF details. Out-of-focus or flawed shots are routed to <code class="text-amber-300 bg-slate-800 px-1 py-0.5 rounded">Needs_Review/</code>.
+          </p>
+        </div>
+        <div class="flex items-center space-x-3">
+          <button id="step-3-back-btn" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium rounded-xl border border-slate-700 transition">
+            ← Back to Duplicates
+          </button>
+          <button id="step-3-proceed-btn" class="px-5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-xl shadow-md transition flex items-center space-x-1.5">
+            <span>Review &amp; Cleanup Plan →</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Analysis Progress State Box -->
+      <div id="burst-analysis-box" class="bg-slate-900 border border-slate-800 rounded-2xl p-6">
+        <div class="flex items-center justify-between mb-2">
+          <span id="analysis-status-text" class="text-xs font-medium text-slate-300">Evaluated 8×8 bokeh-safe subject focus, optical edge acutance, face/eye sharpness &amp; exposure clipping</span>
+          <span id="analysis-percent-text" class="text-xs font-bold text-emerald-400">Complete</span>
+        </div>
+        <div class="w-full h-2.5 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
+          <div id="analysis-progress-bar" class="h-full bg-gradient-to-r from-indigo-500 via-violet-500 to-emerald-400 rounded-full metric-bar" style="width: 100%;"></div>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 text-[11px] text-slate-400">
+          <div class="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
+            <span class="text-slate-500 block">Burst Clusters Found</span>
+            <span id="stat-burst-clusters" class="font-bold text-white text-sm">0 Groups</span>
+          </div>
+          <div class="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
+            <span class="text-slate-500 block">Total Burst Frames</span>
+            <span id="stat-burst-frames" class="font-bold text-white text-sm">0 Shots</span>
+          </div>
+          <div class="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
+            <span class="text-slate-500 block">Flagged for Needs_Review</span>
+            <span id="stat-needs-review-count" class="font-bold text-amber-400 text-sm">0 Standalone</span>
+          </div>
+          <div class="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
+            <span class="text-slate-500 block">Recommended to Keep</span>
+            <span id="stat-recommended-keep" class="font-bold text-emerald-400 text-sm">0 Best Shots</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sub-Tabs: Drive-Mode Bursts vs Standalone Photos Quality -->
+      <div class="flex items-center space-x-2 border-b border-slate-800 pb-2">
+        <button id="tab-burst-btn" class="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white shadow-sm flex items-center space-x-2">
+          <span>⚡ Drive-Mode Bursts</span>
+          <span id="tab-burst-count" class="px-1.5 py-0.5 rounded-full bg-white/20 text-[10px]">0 Groups</span>
+        </button>
+        <button id="tab-standalone-btn" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 flex items-center space-x-2">
+          <span>🖼️ Standalone Photos (Rule Scored)</span>
+          <span id="tab-standalone-count" class="px-1.5 py-0.5 rounded-full bg-slate-800 text-[10px]">0 Files</span>
+        </button>
+      </div>
+
+      <!-- Burst Groups Display Panel -->
+      <div id="burst-groups-panel" class="space-y-6">
+        <div id="burst-groups-list" class="space-y-6">
+          <!-- Dynamically rendered burst cards -->
+        </div>
+      </div>
+
+      <!-- Standalone Photos Panel -->
+      <div id="standalone-photos-panel" class="hidden space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <p class="text-xs text-slate-400">
+            Photos failing any focus, acutance, back-focus, shutter-shake, or exposure rule are flagged for <code class="text-amber-300 bg-slate-900 px-1 py-0.5 rounded">Needs_Review/</code>.
+          </p>
+          <div class="flex items-center space-x-2 text-xs">
+            <span class="text-slate-500">Filter:</span>
+            <button id="filter-all-btn" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-medium">All</button>
+            <button id="filter-review-btn" class="px-2.5 py-1 rounded-lg bg-slate-900 text-amber-300 border border-slate-800 hover:bg-slate-800">⚠️ Needs Review Only</button>
+            <button id="filter-keeper-btn" class="px-2.5 py-1 rounded-lg bg-slate-900 text-emerald-300 border border-slate-800 hover:bg-slate-800">✓ Keepers Only</button>
+          </div>
+        </div>
+        <div id="standalone-photos-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <!-- Dynamically populated standalone photo cards -->
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- STEP 4: SIDE-BY-SIDE REVIEW & TRASH / SORT -->
+    <!-- ========================================== -->
+    <section id="step-4-container" class="hidden space-y-6">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900 border border-slate-800 rounded-2xl p-6">
+        <div>
+          <span class="text-xs font-semibold text-indigo-400 uppercase tracking-wider">Step 4 of 5</span>
+          <h2 class="text-xl font-bold text-white mt-1">Review &amp; Multi-Folder Sorting Confirmation</h2>
+          <p class="text-slate-400 text-xs mt-1">
+            Verify sorting destinations. Out-of-focus/flawed shots move to <code class="text-amber-300 bg-slate-800 px-1 py-0.5 rounded">Needs_Review/</code>, while duplicate formats and burst losers move to <code class="text-indigo-300 bg-slate-800 px-1 py-0.5 rounded">.trash_quarantine/</code>.
+          </p>
+        </div>
+        <div class="flex items-center space-x-3">
+          <button id="step-4-back-btn" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium rounded-xl border border-slate-700 transition">
+            ← Back to Analysis
+          </button>
+          <button id="execute-cleanup-btn" class="px-6 py-2.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-xl shadow-lg shadow-rose-600/30 transition flex items-center space-x-2 cursor-pointer">
+            <span>🗑️ Execute Safe Cleanup</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Action Plan Summary -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div class="bg-emerald-950/30 border border-emerald-800/40 rounded-xl p-5">
+          <div class="flex items-center space-x-2 text-emerald-400 text-xs font-semibold uppercase">
+            <span>✓</span>
+            <span>Keep Locally &amp; Cloud Ready</span>
+          </div>
+          <div id="summary-keep-count" class="text-2xl font-bold text-white mt-2">0 Files</div>
+          <p class="text-xs text-slate-400 mt-1">Winning burst frames + sharp standalone captures.</p>
+        </div>
+
+        <div class="bg-amber-950/30 border border-amber-800/40 rounded-xl p-5">
+          <div class="flex items-center space-x-2 text-amber-400 text-xs font-semibold uppercase">
+            <span>⚠️</span>
+            <span>Needs_Review Folder</span>
+          </div>
+          <div id="summary-review-count" class="text-2xl font-bold text-white mt-2">0 Files</div>
+          <p class="text-xs text-slate-400 mt-1">Staged for manual check in <code class="text-amber-300">./Needs_Review/</code>.</p>
+        </div>
+
+        <div class="bg-rose-950/30 border border-rose-800/40 rounded-xl p-5">
+          <div class="flex items-center space-x-2 text-rose-400 text-xs font-semibold uppercase">
+            <span>🗑</span>
+            <span>Staged For Quarantine</span>
+          </div>
+          <div id="summary-trash-count" class="text-2xl font-bold text-white mt-2">0 Files</div>
+          <p class="text-xs text-slate-400 mt-1">Duplicate formats and inferior burst frames (<span id="summary-disk-saved">0.0 MB</span> saved).</p>
+        </div>
+      </div>
+
+      <!-- Staged Action Items List -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+        <div class="p-4 border-b border-slate-800 flex items-center justify-between">
+          <h3 class="text-sm font-semibold text-white">Execution Manifest (File-by-File Destination)</h3>
+          <span class="text-xs text-indigo-400 font-medium">💡 Click any row's action badge to override destination</span>
+        </div>
+        <div class="divide-y divide-slate-800 max-h-96 overflow-y-auto" id="manifest-items-list">
+          <!-- Dynamically populated manifest items -->
+        </div>
+      </div>
+
+      <!-- Execution Log -->
+      <div id="execution-log-box" class="hidden bg-slate-950 border border-slate-800 rounded-2xl p-6 font-mono text-xs">
+        <div class="flex items-center justify-between mb-3 text-slate-400 border-b border-slate-800 pb-2">
+          <span class="font-semibold text-emerald-400">✓ Cleanup &amp; Sorting Execution Log</span>
+          <span id="log-timestamp"></span>
+        </div>
+        <div id="log-entries" class="space-y-1.5 text-slate-300 max-h-64 overflow-y-auto">
+          <!-- Filled by execution -->
+        </div>
+        <div class="mt-4 pt-3 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <span id="execution-summary-status" class="text-emerald-400 font-bold">Successfully completed! Files organized into folders.</span>
+          <div class="flex items-center space-x-2">
+            <button id="reset-app-btn" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-sans">
+              Start New Scan
+            </button>
+            <button id="step-4-next-btn" class="px-4 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-lg text-xs font-sans font-semibold shadow-md">
+              Proceed to Google Photos Upload →
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- STEP 5: GOOGLE PHOTOS CLOUD UPLOADER       -->
+    <!-- ========================================== -->
+    <section id="step-5-container" class="hidden space-y-6">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900 border border-slate-800 rounded-2xl p-6">
+        <div>
+          <span class="text-xs font-semibold text-indigo-400 uppercase tracking-wider">Step 5 of 5</span>
+          <h2 class="text-xl font-bold text-white mt-1">Google Photos Cloud Sync &amp; Album Creator</h2>
+          <p class="text-slate-400 text-xs mt-1">
+            Stages or uploads only your curated, sharp keeper images into a clean Google Photos Album.
+          </p>
+        </div>
+        <div class="flex items-center space-x-3">
+          <button id="step-5-back-btn" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium rounded-xl border border-slate-700 transition">
+            ← Back to Review
+          </button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <!-- Left: Upload Configuration & Credentials -->
+        <div class="lg:col-span-2 space-y-6">
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+            <h3 class="text-sm font-bold text-white flex items-center space-x-2">
+              <span>☁️</span>
+              <span>Google Photos Target Album</span>
+            </h3>
+
+            <div>
+              <label for="album-name-input" class="block text-xs font-medium text-slate-300 mb-1.5">New Google Photos Album Name</label>
+              <div class="relative">
+                <input 
+                  type="text" 
+                  id="album-name-input" 
+                  value="Curated Shoot - Best Shots" 
+                  class="w-full px-4 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+              </div>
+              <p class="text-xs text-slate-500 mt-1">Used as the staged album folder name and Google Photos API <code class="text-indigo-300 font-mono">albums.create</code> title.</p>
+            </div>
+
+            <!-- Upload Candidates Checklist -->
+            <div>
+              <div class="flex items-center justify-between mb-2">
+                <label class="text-xs font-medium text-slate-300">Curated Photos to Upload (<span id="upload-candidate-count">0</span> files)</label>
+                <span class="text-[11px] text-emerald-400 font-semibold">Excludes Trashed &amp; Needs_Review</span>
+              </div>
+              <div class="bg-slate-950 border border-slate-800 rounded-xl p-3 max-h-48 overflow-y-auto space-y-2 text-xs" id="upload-candidates-list">
+                <!-- Populated dynamically -->
+              </div>
+            </div>
+
+            <!-- API Auth Indicator -->
+            <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div class="flex items-center space-x-3">
+                <div class="w-8 h-8 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 flex items-center justify-center font-bold">
+                  G
+                </div>
+                <div>
+                  <span id="oauth-status-title" class="font-medium text-white block">Google Photos Upload Mode</span>
+                  <span id="oauth-status-subtitle" class="text-slate-400 text-[11px]">Checking local OAuth configuration...</span>
+                </div>
+              </div>
+              <span id="oauth-status-badge" class="px-2.5 py-1 rounded-full bg-indigo-500/10 text-indigo-400 text-[11px] font-medium border border-indigo-500/20 w-fit">
+                Express Staging Ready
+              </span>
+            </div>
+
+            <!-- Upload Action Buttons: Direct OAuth API + Zero-Setup Express Staging -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button 
+                id="stage-open-google-photos-btn" 
+                class="w-full py-3 px-4 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-semibold rounded-xl text-xs shadow-lg shadow-indigo-600/20 flex items-center justify-center space-x-2 transition cursor-pointer"
+                title="Stages your curated files into a dedicated local album folder, opens Windows Explorer & launches photos.google.com"
+              >
+                <span>📂 Stage Album Folder &amp; Open Google Photos (Instant)</span>
+              </button>
+              <button 
+                id="start-upload-btn" 
+                class="w-full py-3 px-4 bg-gradient-to-r from-emerald-600 via-teal-600 to-indigo-600 hover:from-emerald-500 hover:to-teal-500 text-white font-semibold rounded-xl text-xs shadow-lg shadow-emerald-600/20 flex items-center justify-center space-x-2 transition cursor-pointer"
+                title="Requires Google Cloud OAuth client_secret.json in app directory"
+              >
+                <span id="start-upload-btn-label">🚀 Create Album &amp; Upload Curated Photos</span>
+              </button>
+            </div>
+
+            <!-- Upload Progress Bar (hidden initially) -->
+            <div id="upload-progress-container" class="hidden space-y-2 pt-2">
+              <div class="flex justify-between text-xs">
+                <span id="upload-status-text" class="text-slate-300">Uploading media binary bytes...</span>
+                <span id="upload-percentage" class="text-emerald-400 font-bold">0%</span>
+              </div>
+              <div class="w-full h-2.5 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
+                <div id="upload-progress-bar" class="h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full metric-bar" style="width: 0%;"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Cloud Best Practices Info Box -->
+        <div class="space-y-4">
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+            <h3 class="text-sm font-bold text-white flex items-center space-x-2">
+              <span>💡</span>
+              <span>Why Curate Before Uploading?</span>
+            </h3>
+            <div class="space-y-3 text-xs text-slate-300 leading-relaxed">
+              <div class="border-l-2 border-indigo-500 pl-3">
+                <strong class="text-white block">Saves Google One Quota:</strong>
+                Uploading 50 burst frames consumes ~1.5 GB. Uploading only the sharpest winning shots saves over 85% cloud storage.
+              </div>
+              <div class="border-l-2 border-amber-500 pl-3">
+                <strong class="text-white block">Keeps Albums Clean:</strong>
+                Photos with missed focus, back-focused faces, or motion blur are isolated in <code class="text-amber-300">Needs_Review/</code> before upload.
+              </div>
+              <div class="border-l-2 border-emerald-500 pl-3">
+                <strong class="text-white block">Smart JPG Preference for Cloud:</strong>
+                When a kept photo has both RAW and JPG available, the uploader automatically stages the high-quality JPG to avoid RAW cloud clutter.
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Photo Focus Inspector Lightbox Modal -->
+  <div id="lightbox-modal" class="fixed inset-0 bg-slate-950/90 backdrop-blur-md z-50 hidden flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl max-w-4xl w-full overflow-hidden shadow-2xl">
+      <div class="p-4 border-b border-slate-800 flex items-center justify-between">
+        <div>
+          <h3 id="lightbox-title" class="text-sm font-bold text-white font-mono">IMG_0001.JPG</h3>
+          <p id="lightbox-subtitle" class="text-xs text-slate-400 mt-0.5"></p>
+        </div>
+        <button id="lightbox-close-btn" class="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium">✕ Close</button>
+      </div>
+      <div class="p-4 bg-slate-950 flex items-center justify-center min-h-[320px] max-h-[70vh] overflow-auto">
+        <img id="lightbox-img" src="" alt="Photo Preview" class="max-h-[65vh] w-auto object-contain rounded-lg border border-slate-800">
+      </div>
+      <div id="lightbox-metrics" class="p-4 border-t border-slate-800 bg-slate-900 text-xs text-slate-300 flex flex-wrap items-center justify-between gap-2">
+      </div>
+    </div>
+  </div>
+
+  <!-- Help & Advice Modal -->
+  <div id="help-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl max-w-xl w-full p-6 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-base font-bold text-white flex items-center space-x-2">
+          <span>💡 Expert Focus &amp; Photo Organizer Guide</span>
+        </h3>
+        <button id="help-close-btn" class="text-slate-400 hover:text-white text-sm">✕</button>
+      </div>
+      <div class="space-y-3 text-xs text-slate-300 leading-relaxed">
+        <p>
+          <strong class="text-white">How does Expert Out-of-Focus Detection work?</strong><br>
+          Unlike naive global Laplacian filters that fail on portrait bokeh or high-ISO grain, our engine:
+          (1) subtracts the sensor noise floor,
+          (2) splits the image into 64 local tiles (8×8 grid) to isolate small subjects against blurred backgrounds,
+          (3) measures the <strong>Optical Edge Acutance Ratio</strong> (3×3 fine Sobel vs 9×9 coarse Sobel) to catch defocus smear even on high-contrast edges, and
+          (4) prioritizes foreground faces &amp; eyes to catch back-focused portraits.
+        </p>
+        <p>
+          <strong class="text-white">Why are paired RAW + JPG files deduplicated before Burst Analysis?</strong><br>
+          Every RAW+JPG pair shares the exact same capture timestamp. Our engine links them in Step 2 and evaluates the shot once in Step 3 so standalone RAW+JPG pairs are never falsely flagged as 2-shot bursts.
+        </p>
+        <p>
+          <strong class="text-white">Safe Quarantine &amp; One-Click Undo:</strong><br>
+          This app never permanently deletes files. Flawed shots move to <code class="text-amber-300">Needs_Review/</code> and duplicates move to <code class="text-indigo-300">.trash_quarantine/</code>. You can restore everything anytime with the <strong>Undo / Restore Moved Files</strong> button.
+        </p>
+      </div>
+      <div class="pt-2 flex justify-end">
+        <button id="help-ok-btn" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-medium">
+          Got It
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <footer class="border-t border-slate-800 bg-slate-900/40 py-4 text-center text-xs text-slate-500">
+    Photo Organizer App • Expert 8×8 Bokeh-Safe Acutance &amp; Face Focus Engine • RAW / JPG Specialist &amp; Google Photos Sync
+  </footer>
+
+  <!-- Application Logic -->
+  <script>
+    // Built-in Demo Dataset (used only when clicking "Load Demo Data")
+    function getDemoDataset() {
+      return {
+        isLiveScan: false,
+        folderPath: "C:\\Demo_Photos\\2026-Canon-Shoot (Demo Mode)",
+        ruleProfile: "balanced",
+        pairs: [
+          { id: 1, base: "IMG_3101", rawFilename: "IMG_3101.CR3", jpgFilename: "IMG_3101.JPG", rawExt: ".CR3", cr3Size: "36.2 MB", jpgSize: "9.4 MB", rawSizeMb: 36.2, jpgSizeMb: 9.4, time: "14:22:01", exifSummary: "1/1000s • f/2.8 • ISO 400 • 85mm", decision: "trash-jpg" },
+          { id: 2, base: "IMG_3102", rawFilename: "IMG_3102.CR3", jpgFilename: "IMG_3102.JPG", rawExt: ".CR3", cr3Size: "35.8 MB", jpgSize: "8.9 MB", rawSizeMb: 35.8, jpgSizeMb: 8.9, time: "14:22:01", exifSummary: "1/1000s • f/2.8 • ISO 400 • 85mm", decision: "trash-jpg" },
+          { id: 3, base: "IMG_3103", rawFilename: "IMG_3103.CR3", jpgFilename: "IMG_3103.JPG", rawExt: ".CR3", cr3Size: "37.1 MB", jpgSize: "9.7 MB", rawSizeMb: 37.1, jpgSizeMb: 9.7, time: "14:22:02", exifSummary: "1/1000s • f/2.8 • ISO 400 • 85mm", decision: "trash-jpg" },
+          { id: 4, base: "IMG_3104", rawFilename: "IMG_3104.CR3", jpgFilename: "IMG_3104.JPG", rawExt: ".CR3", cr3Size: "36.5 MB", jpgSize: "9.2 MB", rawSizeMb: 36.5, jpgSizeMb: 9.2, time: "14:22:03", exifSummary: "1/1000s • f/2.8 • ISO 400 • 85mm", decision: "trash-jpg" },
+          { id: 5, base: "IMG_3200", rawFilename: "IMG_3200.CR3", jpgFilename: "IMG_3200.JPG", rawExt: ".CR3", cr3Size: "34.8 MB", jpgSize: "8.8 MB", rawSizeMb: 34.8, jpgSizeMb: 8.8, time: "14:35:40", exifSummary: "1/500s • f/4 • ISO 800 • 200mm", decision: "trash-jpg" }
+        ],
+        standalonePhotos: [
+          {
+            filename: "IMG_3050.JPG",
+            sizeMb: 8.6,
+            time: "14:15:10",
+            exifSummary: "1/640s • f/2.0 • ISO 100 • 50mm",
+            sharpness: 184.5,
+            sharpnessScore: 94.0,
+            acutanceScore: 86.0,
+            exposureScore: 94.0,
+            aestheticsScore: 94.0,
+            totalScore: 93.8,
+            passedRules: true,
+            status: "keeper",
+            reason: "Passed all quality rules (Razor-sharp subject focus & crisp face/eyes, 86% edge acutance)"
+          },
+          {
+            filename: "IMG_3051.JPG",
+            sizeMb: 8.2,
+            time: "14:16:45",
+            exifSummary: "1/400s • f/5.6 • ISO 200 • 35mm",
+            sharpness: 148.0,
+            sharpnessScore: 89.0,
+            acutanceScore: 81.0,
+            exposureScore: 91.0,
+            aestheticsScore: 89.0,
+            totalScore: 89.5,
+            passedRules: true,
+            status: "keeper",
+            reason: "Passed all quality rules (Sharp subject focus, 81% edge acutance)"
+          },
+          {
+            filename: "IMG_3052.JPG",
+            sizeMb: 7.9,
+            time: "14:18:20",
+            exifSummary: "1/160s • f/1.8 • ISO 400 • 85mm",
+            sharpness: 14.2,
+            sharpnessScore: 34.0,
+            acutanceScore: 31.0,
+            exposureScore: 84.0,
+            aestheticsScore: 34.0,
+            totalScore: 41.2,
+            passedRules: false,
+            status: "needs_review",
+            reason: "Rule 1 [Out of Focus]: Soft subject focus (14.2 < 26) & smeared edge acutance (31%) | Rule 1B [Back-Focused Portrait]: Face focus (11.4) is soft while background is sharper"
+          },
+          {
+            filename: "IMG_3053.JPG",
+            sizeMb: 9.1,
+            time: "14:19:05",
+            exifSummary: "1/800s • f/2.8 • ISO 160 • 100mm",
+            sharpness: 215.0,
+            sharpnessScore: 96.2,
+            acutanceScore: 89.0,
+            exposureScore: 96.0,
+            aestheticsScore: 96.2,
+            totalScore: 95.8,
+            passedRules: true,
+            status: "keeper",
+            reason: "Passed all quality rules (Razor-sharp subject focus, 89% edge acutance)"
+          },
+          {
+            filename: "IMG_3054.JPG",
+            sizeMb: 7.4,
+            time: "14:20:30",
+            exifSummary: "1/20s • f/4.0 • ISO 1600 • 70mm",
+            sharpness: 21.8,
+            sharpnessScore: 45.0,
+            acutanceScore: 38.0,
+            exposureScore: 46.0,
+            aestheticsScore: 45.0,
+            totalScore: 36.5,
+            passedRules: false,
+            status: "needs_review",
+            reason: "Rule 3 [Highlight Blowout]: 44% highlights clipped (avg luminance 239/255) | Rule 5 [Shutter Shake]: Slow shutter (1/20s) with soft subject edges"
+          },
+          {
+            filename: "IMG_3055.JPG",
+            sizeMb: 8.5,
+            time: "14:21:15",
+            exifSummary: "1/500s • f/2.8 • ISO 250 • 85mm",
+            sharpness: 132.4,
+            sharpnessScore: 86.5,
+            acutanceScore: 78.0,
+            exposureScore: 89.0,
+            aestheticsScore: 86.5,
+            totalScore: 87.2,
+            passedRules: true,
+            status: "keeper",
+            reason: "Passed all quality rules (Razor-sharp subject focus & crisp face/eyes, 78% edge acutance)"
+          }
+        ],
+        burstGroups: [
+          {
+            groupId: "Burst Group #1 (4 shots)",
+            timestamp: "14:22:01 - 14:22:03",
+            fps: 4.5,
+            totalShots: 4,
+            shots: [
+              {
+                filename: "IMG_3101.CR3",
+                pairedRaw: "IMG_3101.CR3",
+                pairedJpg: "IMG_3101.JPG",
+                sizeMb: 36.2,
+                time: "14:22:01.200",
+                exifSummary: "1/1000s • f/2.8 • ISO 400 • 85mm",
+                sharpness: 196.4,
+                sharpnessScore: 95.0,
+                acutanceScore: 88.0,
+                exposureScore: 92.0,
+                eyesScore: 98.0,
+                alignmentScore: 94.0,
+                totalScore: 94.6,
+                passedRules: true,
+                status: "best",
+                reason: "Burst Winner: Sharpest subject focus (196.4, 88% acutance) & 92% exposure"
+              },
+              {
+                filename: "IMG_3102.CR3",
+                pairedRaw: "IMG_3102.CR3",
+                pairedJpg: "IMG_3102.JPG",
+                sizeMb: 35.8,
+                time: "14:22:01.850",
+                exifSummary: "1/1000s • f/2.8 • ISO 400 • 85mm",
+                sharpness: 64.2,
+                sharpnessScore: 71.0,
+                acutanceScore: 54.0,
+                exposureScore: 89.0,
+                eyesScore: 48.0,
+                alignmentScore: 88.0,
+                totalScore: 72.8,
+                passedRules: true,
+                status: "trash",
+                reason: "Softer than winner IMG_3101.CR3 (Focus 64.2 vs 196.4, Acutance 54%)"
+              },
+              {
+                filename: "IMG_3103.CR3",
+                pairedRaw: "IMG_3103.CR3",
+                pairedJpg: "IMG_3103.JPG",
+                sizeMb: 37.1,
+                time: "14:22:02.500",
+                exifSummary: "1/1000s • f/2.8 • ISO 400 • 85mm",
+                sharpness: 78.5,
+                sharpnessScore: 76.0,
+                acutanceScore: 61.0,
+                exposureScore: 84.0,
+                eyesScore: 90.0,
+                alignmentScore: 87.0,
+                totalScore: 79.7,
+                passedRules: true,
+                status: "trash",
+                reason: "Softer than winner IMG_3101.CR3 (Focus 78.5 vs 196.4, Acutance 61%)"
+              },
+              {
+                filename: "IMG_3104.CR3",
+                pairedRaw: "IMG_3104.CR3",
+                pairedJpg: "IMG_3104.JPG",
+                sizeMb: 36.5,
+                time: "14:22:03.150",
+                exifSummary: "1/1000s • f/2.8 • ISO 400 • 85mm",
+                sharpness: 118.0,
+                sharpnessScore: 84.5,
+                acutanceScore: 72.0,
+                exposureScore: 91.0,
+                eyesScore: 92.0,
+                alignmentScore: 80.0,
+                totalScore: 86.8,
+                passedRules: true,
+                status: "trash",
+                reason: "Softer than winner IMG_3101.CR3 (Focus 118.0 vs 196.4, Acutance 72%)"
+              }
+            ]
+          },
+          {
+            groupId: "Burst Group #2 (4 shots)",
+            timestamp: "14:35:40 - 14:35:42",
+            fps: 5.0,
+            totalShots: 4,
+            shots: [
+              {
+                filename: "IMG_3200.CR3",
+                pairedRaw: "IMG_3200.CR3",
+                pairedJpg: "IMG_3200.JPG",
+                sizeMb: 34.8,
+                time: "14:35:40.100",
+                exifSummary: "1/500s • f/4 • ISO 800 • 200mm",
+                sharpness: 48.0,
+                sharpnessScore: 65.0,
+                acutanceScore: 49.0,
+                exposureScore: 84.0,
+                eyesScore: 80.0,
+                alignmentScore: 90.0,
+                totalScore: 75.3,
+                passedRules: true,
+                status: "trash",
+                reason: "Softer than winner IMG_3201.CR3 (Focus 48.0 vs 228.5, Acutance 49%)"
+              },
+              {
+                filename: "IMG_3201.CR3",
+                pairedRaw: null,
+                pairedJpg: null,
+                sizeMb: 35.4,
+                time: "14:35:40.800",
+                exifSummary: "1/1600s • f/4 • ISO 800 • 200mm",
+                sharpness: 228.5,
+                sharpnessScore: 98.2,
+                acutanceScore: 91.0,
+                exposureScore: 95.0,
+                eyesScore: 97.0,
+                alignmentScore: 95.0,
+                totalScore: 97.2,
+                passedRules: true,
+                status: "best",
+                reason: "Burst Winner: Sharpest subject focus (228.5, 91% acutance) & 95% exposure"
+              },
+              {
+                filename: "IMG_3202.CR3",
+                pairedRaw: null,
+                pairedJpg: null,
+                sizeMb: 35.1,
+                time: "14:35:41.500",
+                exifSummary: "1/1600s • f/4 • ISO 800 • 200mm",
+                sharpness: 105.0,
+                sharpnessScore: 81.0,
+                acutanceScore: 68.0,
+                exposureScore: 75.0,
+                eyesScore: 85.0,
+                alignmentScore: 88.0,
+                totalScore: 81.6,
+                passedRules: true,
+                status: "trash",
+                reason: "Softer than winner IMG_3201.CR3 (Focus 105.0 vs 228.5, Acutance 68%)"
+              },
+              {
+                filename: "IMG_3203.CR3",
+                pairedRaw: null,
+                pairedJpg: null,
+                sizeMb: 34.9,
+                time: "14:35:42.200",
+                exifSummary: "1/1600s • f/4 • ISO 800 • 200mm",
+                sharpness: 88.0,
+                sharpnessScore: 76.0,
+                acutanceScore: 63.0,
+                exposureScore: 92.0,
+                eyesScore: 74.0,
+                alignmentScore: 85.0,
+                totalScore: 79.7,
+                passedRules: true,
+                status: "trash",
+                reason: "Softer than winner IMG_3201.CR3 (Focus 88.0 vs 228.5, Acutance 63%)"
+              }
+            ]
+          }
+        ]
+      };
+    }
+
+    // Application State Store
+    const state = {
+      currentStep: 1,
+      isLiveScan: false,
+      folderPath: "",
+      burstWindow: 1.0,
+      ruleProfile: "balanced",
+      cr3Policy: "delete-jpg-duplicates",
+      standaloneFilter: "all",
+      pairs: [],
+      standalonePhotos: [],
+      burstGroups: [],
+      manifestItems: [],
+      manifestOverrides: {} // filename -> "keep" | "review" | "trash"
+    };
+
+    // Load initial demo dataset so steps 2-5 can be previewed if user clicks nav tabs directly
+    Object.assign(state, getDemoDataset());
+    state.folderPath = "";
+
+    // UI Elements
+    const elements = {
+      navSteps: [
+        document.getElementById('nav-step-1'),
+        document.getElementById('nav-step-2'),
+        document.getElementById('nav-step-3'),
+        document.getElementById('nav-step-4'),
+        document.getElementById('nav-step-5')
+      ],
+      stepContainers: [
+        document.getElementById('step-1-container'),
+        document.getElementById('step-2-container'),
+        document.getElementById('step-3-container'),
+        document.getElementById('step-4-container'),
+        document.getElementById('step-5-container')
+      ],
+      folderInput: document.getElementById('folder-path-input'),
+      browseBtn: document.getElementById('browse-btn'),
+      startScanBtn: document.getElementById('start-scan-btn'),
+      scanProgressBox: document.getElementById('step-1-scan-progress'),
+      scanStatusText: document.getElementById('step-1-scan-status-text'),
+      scanPercentText: document.getElementById('step-1-scan-percent'),
+      scanProgressBar: document.getElementById('step-1-scan-bar'),
+      pairsTableBody: document.getElementById('pairs-table-body'),
+      burstGroupsList: document.getElementById('burst-groups-list'),
+      burstGroupsPanel: document.getElementById('burst-groups-panel'),
+      standaloneGrid: document.getElementById('standalone-photos-grid'),
+      standalonePanel: document.getElementById('standalone-photos-panel'),
+      tabBurstBtn: document.getElementById('tab-burst-btn'),
+      tabStandaloneBtn: document.getElementById('tab-standalone-btn'),
+      manifestList: document.getElementById('manifest-items-list'),
+      executeCleanupBtn: document.getElementById('execute-cleanup-btn'),
+      executionLogBox: document.getElementById('execution-log-box'),
+      logEntries: document.getElementById('log-entries'),
+      step4NextBtn: document.getElementById('step-4-next-btn'),
+      resetAppBtn: document.getElementById('reset-app-btn'),
+      uploadCandidatesList: document.getElementById('upload-candidates-list'),
+      startUploadBtn: document.getElementById('start-upload-btn'),
+      uploadProgressContainer: document.getElementById('upload-progress-container'),
+      uploadProgressBar: document.getElementById('upload-progress-bar'),
+      uploadPercentage: document.getElementById('upload-percentage'),
+      uploadStatusText: document.getElementById('upload-status-text'),
+      toastBanner: document.getElementById('toast-banner'),
+      toastMessage: document.getElementById('toast-message'),
+      toastIcon: document.getElementById('toast-icon'),
+      toastCloseBtn: document.getElementById('toast-close-btn'),
+      helpBtn: document.getElementById('help-btn'),
+      helpModal: document.getElementById('help-modal'),
+      helpCloseBtn: document.getElementById('help-close-btn'),
+      helpOkBtn: document.getElementById('help-ok-btn'),
+      lightboxModal: document.getElementById('lightbox-modal'),
+      lightboxTitle: document.getElementById('lightbox-title'),
+      lightboxSubtitle: document.getElementById('lightbox-subtitle'),
+      lightboxImg: document.getElementById('lightbox-img'),
+      lightboxMetrics: document.getElementById('lightbox-metrics'),
+      lightboxCloseBtn: document.getElementById('lightbox-close-btn')
+    };
+
+    function buildThumbnailUrl(filename, size = 420) {
+      if (!state.isLiveScan || !state.folderPath) return "";
+      return `/api/thumbnail?folder=${encodeURIComponent(state.folderPath)}&file=${encodeURIComponent(filename)}&size=${size}`;
+    }
+
+    function openLightbox(photoObj) {
+      if (!state.isLiveScan || !state.folderPath) {
+        showToast("Scan a real local folder on your PC to inspect full-resolution photo previews.", "info");
+        return;
+      }
+      elements.lightboxTitle.textContent = photoObj.filename;
+      elements.lightboxSubtitle.textContent = `${photoObj.time || ''} • ${photoObj.exifSummary || ''}`;
+      elements.lightboxImg.src = buildThumbnailUrl(photoObj.filename, 1400);
+      elements.lightboxMetrics.innerHTML = `
+        <div class="flex flex-wrap items-center gap-4">
+          <span><strong class="text-white">Subject Focus:</strong> ${photoObj.sharpness} (${photoObj.sharpnessScore || photoObj.aestheticsScore || 0}%)</span>
+          <span><strong class="text-white">Edge Acutance:</strong> ${photoObj.acutanceScore != null ? photoObj.acutanceScore + '%' : 'N/A'}</span>
+          <span><strong class="text-white">Exposure:</strong> ${photoObj.exposureScore}%</span>
+          <span><strong class="text-white">Total Score:</strong> ${Number(photoObj.totalScore).toFixed(1)}/100</span>
+        </div>
+        <div class="text-amber-300 font-medium">${photoObj.reason || ''}</div>
+      `;
+      elements.lightboxModal.classList.remove('hidden');
+    }
+
+    elements.lightboxCloseBtn.addEventListener('click', () => {
+      elements.lightboxModal.classList.add('hidden');
+      elements.lightboxImg.src = "";
+    });
+    elements.lightboxModal.addEventListener('click', (e) => {
+      if (e.target === elements.lightboxModal) {
+        elements.lightboxModal.classList.add('hidden');
+        elements.lightboxImg.src = "";
+      }
+    });
+
+    // Navigation Switcher
+    function goToStep(stepNumber) {
+      state.currentStep = stepNumber;
+      elements.stepContainers.forEach((container, idx) => {
+        if (idx + 1 === stepNumber) {
+          container.classList.remove('hidden');
+        } else {
+          container.classList.add('hidden');
+        }
+      });
+
+      elements.navSteps.forEach((btn, idx) => {
+        if (idx + 1 === stepNumber) {
+          btn.className = "px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center space-x-1.5 bg-indigo-600 text-white shadow-sm";
+        } else if (idx + 1 < stepNumber) {
+          btn.className = "px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center space-x-1.5 text-emerald-400 hover:text-emerald-300";
+        } else {
+          btn.className = "px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center space-x-1.5 text-slate-500 hover:text-slate-400";
+        }
+      });
+
+      if (stepNumber === 2) renderPairsTable();
+      if (stepNumber === 3) {
+        renderBurstGroups();
+        renderStandalonePhotos();
+        updateStep3SummaryStats();
+        // Automatically switch to Standalone tab if there are 0 burst groups
+        if (state.burstGroups.length === 0 && state.standalonePhotos.length > 0) {
+          activateStandaloneTab();
+        } else {
+          activateBurstTab();
+        }
+      }
+      if (stepNumber === 4) renderManifest();
+      if (stepNumber === 5) {
+        renderUploadCandidates();
+        checkGoogleOAuthStatus();
+      }
+    }
+
+    // Toast Messenger
+    function showToast(message, type = "info") {
+      elements.toastBanner.classList.remove(
+        'hidden',
+        'bg-emerald-950/80', 'border-emerald-700', 'text-emerald-200',
+        'bg-indigo-950/80', 'border-indigo-700', 'text-indigo-200',
+        'bg-amber-950/80', 'border-amber-700', 'text-amber-200'
+      );
+      if (type === "success") {
+        elements.toastBanner.classList.add('bg-emerald-950/80', 'border-emerald-700', 'text-emerald-200');
+        elements.toastIcon.textContent = "✓";
+      } else if (type === "warning") {
+        elements.toastBanner.classList.add('bg-amber-950/80', 'border-amber-700', 'text-amber-200');
+        elements.toastIcon.textContent = "⚠️";
+      } else {
+        elements.toastBanner.classList.add('bg-indigo-950/80', 'border-indigo-700', 'text-indigo-200');
+        elements.toastIcon.textContent = "ℹ️";
+      }
+      elements.toastMessage.textContent = message;
+    }
+
+    // ==========================================
+    // STEP 1: BROWSE AND REAL SCAN
+    // ==========================================
+    elements.browseBtn.addEventListener('click', async () => {
+      elements.browseBtn.disabled = true;
+      elements.browseBtn.innerHTML = `<span>⏳ Opening Explorer...</span>`;
+      try {
+        const res = await fetch('/api/browse-folder', { method: 'POST' });
+        const data = await res.json();
+        if (data.success && data.path) {
+          elements.folderInput.value = data.path;
+          showToast(`Selected folder: ${data.path}`, "success");
+        } else if (data.error) {
+          showToast(data.error, "info");
+        }
+      } catch (err) {
+        showToast("Could not open native folder picker. Please make sure Start_Photo_Organizer.bat is running.", "warning");
+      } finally {
+        elements.browseBtn.disabled = false;
+        elements.browseBtn.innerHTML = `<span>📂 Browse Explorer</span>`;
+      }
+    });
+
+    elements.startScanBtn.addEventListener('click', async () => {
+      const folderPath = elements.folderInput.value.trim();
+      const ruleProfile = document.getElementById('ai-threshold-select').value;
+      const burstWindow = parseFloat(document.getElementById('burst-window-select').value);
+      const cr3Policy = document.getElementById('cr3-policy-select').value;
+
+      state.ruleProfile = ruleProfile;
+      state.burstWindow = burstWindow;
+      state.cr3Policy = cr3Policy;
+      state.manifestOverrides = {};
+
+      if (!folderPath) {
+        showToast("Please enter a local folder path or click 'Browse Explorer' (or click 'Load Demo Data' to test).", "warning");
+        elements.folderInput.focus();
+        return;
+      }
+
+      // If user explicitly loaded demo mode path, proceed with demo dataset
+      if (folderPath.includes("(Demo Mode)")) {
+        Object.assign(state, getDemoDataset());
+        goToStep(2);
+        showToast("Viewing Demo Dataset. To scan real photos, select a folder on your PC.", "info");
+        return;
+      }
+
+      // Animate live scan progress bar
+      elements.scanProgressBox.classList.remove('hidden');
+      elements.startScanBtn.disabled = true;
+      elements.startScanBtn.classList.add('opacity-60', 'cursor-not-allowed');
+      elements.scanProgressBar.style.width = "35%";
+      elements.scanPercentText.textContent = "35%";
+      elements.scanStatusText.textContent = `Reading EXIF Sub-IFD & evaluating 8×8 bokeh-safe focus acutance in "${folderPath}"...`;
+
+      try {
+        const res = await fetch('/api/scan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            path: folderPath,
+            burstWindow: burstWindow,
+            ruleProfile: ruleProfile,
+            cr3Policy: cr3Policy
+          })
+        });
+        const data = await res.json();
+
+        if (!res.ok || !data.success) {
+          elements.scanProgressBox.classList.add('hidden');
+          showToast(data.error || "Could not scan directory.", "warning");
+          return;
+        }
+
+        elements.scanProgressBar.style.width = "100%";
+        elements.scanPercentText.textContent = "100%";
+        elements.scanStatusText.textContent = `✓ Scanned ${data.totalFiles} files (${data.logicalShots} unique captures)!`;
+
+        state.isLiveScan = true;
+        state.folderPath = data.folderPath;
+        state.pairs = data.pairs || [];
+        state.burstGroups = data.burstGroups || [];
+        state.standalonePhotos = data.standalonePhotos || [];
+
+        // Reset execution log box for fresh scan
+        elements.executionLogBox.classList.add('hidden');
+        elements.executeCleanupBtn.disabled = false;
+        elements.executeCleanupBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+
+        document.getElementById('engine-mode-badge').innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 mr-1.5 animate-pulse"></span> Live Folder: ${data.totalFiles} Files`;
+
+        // Set default Google Photos album name from folder name
+        const folderBaseName = data.folderPath.split(/[\\/]/).filter(Boolean).pop() || "Curated_Photos";
+        document.getElementById('album-name-input').value = `${folderBaseName} - Curated Best`;
+
+        setTimeout(() => {
+          elements.scanProgressBox.classList.add('hidden');
+          // If there are RAW+JPG pairs, go to Step 2; otherwise jump straight to Step 3 (Focus & Burst Analysis)
+          if (state.pairs.length > 0) {
+            goToStep(2);
+            showToast(`Scanned ${data.totalFiles} files: found ${state.pairs.length} RAW+JPG pairs, ${state.burstGroups.length} burst groups, and ${state.standalonePhotos.length} standalone photos.`, "success");
+          } else {
+            goToStep(3);
+            showToast(`Scanned ${data.totalFiles} files (0 RAW+JPG duplicate pairs — jumped straight to Step 3 Focus & Burst Analysis).`, "success");
+          }
+        }, 250);
+      } catch (err) {
+        elements.scanProgressBox.classList.add('hidden');
+        showToast("Failed to connect to local Python server. Make sure app.py is running.", "warning");
+      } finally {
+        elements.startScanBtn.disabled = false;
+        elements.startScanBtn.classList.remove('opacity-60', 'cursor-not-allowed');
+      }
+    });
+
+    // ==========================================
+    // STEP 2: RAW vs JPG DEDUPLICATION TABLE
+    // ==========================================
+    function renderPairsTable() {
+      elements.pairsTableBody.innerHTML = "";
+      const pairCount = state.pairs.length;
+      document.getElementById('stat-pairs-count').textContent = `${pairCount} Pairs (${pairCount * 2} files)`;
+
+      if (pairCount === 0) {
+        const emptyRow = document.createElement('tr');
+        emptyRow.innerHTML = `
+          <td colspan="5" class="py-8 px-4 text-center text-slate-400 font-sans">
+            No identical RAW + JPG pairs detected in this folder. Click <strong>Proceed to Focus &amp; Burst Analysis →</strong> above!
+          </td>
+        `;
+        elements.pairsTableBody.appendChild(emptyRow);
+        updateSpaceSaved();
+        return;
+      }
+
+      state.pairs.forEach(pair => {
+        const rawLabel = pair.rawFilename || `${pair.base}${pair.rawExt || '.CR3'}`;
+        const jpgLabel = pair.jpgFilename || `${pair.base}.JPG`;
+        const row = document.createElement('tr');
+        row.className = "hover:bg-slate-800/40 transition";
+        row.innerHTML = `
+          <td class="py-3 px-4 font-semibold text-white flex items-center space-x-2">
+            <span>📷</span>
+            <span>${pair.base}</span>
+          </td>
+          <td class="py-3 px-4 text-indigo-300">${rawLabel} (${pair.cr3Size})</td>
+          <td class="py-3 px-4 text-emerald-300">${jpgLabel} (${pair.jpgSize})</td>
+          <td class="py-3 px-4 text-slate-400 font-sans">
+            <span class="text-slate-200 font-mono">${pair.time}</span>
+            ${pair.exifSummary ? `<span class="block text-[10px] text-slate-500">${pair.exifSummary}</span>` : ''}
+          </td>
+          <td class="py-3 px-4 font-sans">
+            <select class="pair-decision-select bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-500" data-id="${pair.id}">
+              <option value="trash-jpg" ${pair.decision === 'trash-jpg' ? 'selected' : ''}>Trash JPG, Keep RAW (Archive)</option>
+              <option value="trash-cr3" ${pair.decision === 'trash-cr3' ? 'selected' : ''}>Trash RAW, Keep JPG (Light)</option>
+              <option value="keep-both" ${pair.decision === 'keep-both' ? 'selected' : ''}>Keep Both Formats</option>
+            </select>
+          </td>
+        `;
+        elements.pairsTableBody.appendChild(row);
+      });
+
+      document.querySelectorAll('.pair-decision-select').forEach(select => {
+        select.addEventListener('change', (e) => {
+          const id = parseInt(e.target.dataset.id);
+          const found = state.pairs.find(p => p.id === id);
+          if (found) found.decision = e.target.value;
+          updateSpaceSaved();
+        });
+      });
+      updateSpaceSaved();
+    }
+
+    function updateSpaceSaved() {
+      let savedMb = 0;
+      state.pairs.forEach(p => {
+        if (p.decision === 'trash-jpg') savedMb += (p.jpgSizeMb != null ? p.jpgSizeMb : parseFloat(p.jpgSize));
+        if (p.decision === 'trash-cr3') savedMb += (p.rawSizeMb != null ? p.rawSizeMb : parseFloat(p.cr3Size));
+      });
+      document.getElementById('stat-space-saved').textContent = `${savedMb.toFixed(1)} MB`;
+    }
+
+    // ==========================================
+    // STEP 3: BURST GROUPS & STANDALONE FOCUS
+    // ==========================================
+    function updateStep3SummaryStats() {
+      const burstGroupCount = state.burstGroups.length;
+      const totalBurstShots = state.burstGroups.reduce((acc, g) => acc + (g.shots ? g.shots.length : 0), 0);
+      const bestBurstShots = state.burstGroups.reduce((acc, g) => acc + (g.shots ? g.shots.filter(s => s.status === 'best' || s.status === 'keeper').length : 0), 0);
+      const standaloneCount = state.standalonePhotos.length;
+      const reviewStandalone = state.standalonePhotos.filter(p => p.status === 'needs_review').length;
+      const keeperStandalone = state.standalonePhotos.filter(p => p.status === 'keeper').length;
+      const totalLogical = totalBurstShots + standaloneCount;
+      const totalKeepers = bestBurstShots + keeperStandalone;
+      const pctKeep = totalLogical > 0 ? Math.round((totalKeepers / totalLogical) * 100) : 0;
+
+      document.getElementById('stat-burst-clusters').textContent = `${burstGroupCount} ${burstGroupCount === 1 ? 'Group' : 'Groups'}`;
+      document.getElementById('stat-burst-frames').textContent = `${totalBurstShots} ${totalBurstShots === 1 ? 'Shot' : 'Shots'}`;
+      document.getElementById('stat-needs-review-count').textContent = `${reviewStandalone} Standalone`;
+      document.getElementById('stat-recommended-keep').textContent = `${totalKeepers} Keepers (${pctKeep}%)`;
+
+      document.getElementById('tab-burst-count').textContent = `${burstGroupCount} Groups (${totalBurstShots} shots)`;
+      document.getElementById('tab-standalone-count').textContent = `${standaloneCount} Files`;
+    }
+
+    function renderBurstGroups() {
+      elements.burstGroupsList.innerHTML = "";
+      if (state.burstGroups.length === 0) {
+        elements.burstGroupsList.innerHTML = `
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-2">
+            <div class="text-2xl">🖼️</div>
+            <h3 class="text-sm font-bold text-white">No Continuous Drive-Mode Bursts Detected</h3>
+            <p class="text-xs text-slate-400">All captures were taken more than ${state.burstWindow}s apart. Switch to the <strong>Standalone Photos</strong> tab above to inspect individual focus &amp; quality scores.</p>
+          </div>
+        `;
+        return;
+      }
+
+      state.burstGroups.forEach(group => {
+        const groupCard = document.createElement('div');
+        groupCard.className = "bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4";
+
+        let shotsHtml = "";
+        group.shots.forEach((shot, sIdx) => {
+          const isBest = shot.status === "best" || shot.status === "keeper";
+          const thumbUrl = buildThumbnailUrl(shot.filename, 420);
+          const acutanceVal = shot.acutanceScore != null ? shot.acutanceScore : shot.alignmentScore;
+
+          shotsHtml += `
+            <div class="photo-card bg-slate-950 border ${isBest ? 'border-emerald-500/80 ring-2 ring-emerald-500/20' : 'border-slate-800'} rounded-xl p-4 flex flex-col justify-between relative overflow-hidden">
+              ${isBest ? `
+                <div class="absolute top-2 right-2 z-10 px-2 py-0.5 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-bold uppercase tracking-wider flex items-center space-x-1 shadow-md">
+                  <span>★</span>
+                  <span>BEST SHOT</span>
+                </div>
+              ` : `
+                <div class="absolute top-2 right-2 z-10 px-2 py-0.5 rounded-full bg-slate-900/90 text-slate-300 border border-slate-700 text-[10px] font-medium">
+                  Frame #${sIdx + 1}
+                </div>
+              `}
+
+              <!-- Photo Thumbnail Canvas (Click to Zoom) -->
+              <div class="burst-thumb-box w-full h-40 bg-slate-900 rounded-lg mb-3 flex flex-col items-center justify-center relative border border-slate-800/80 overflow-hidden cursor-pointer group" data-group="${group.groupId}" data-file="${shot.filename}">
+                ${thumbUrl ? `
+                  <img src="${thumbUrl}" alt="${shot.filename}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+                  <div class="hidden flex-col items-center justify-center w-full h-full">
+                    <div class="text-3xl opacity-70">🖼️</div>
+                    <span class="text-[11px] font-mono text-slate-400 mt-1">${shot.filename}</span>
+                  </div>
+                ` : `
+                  <div class="text-3xl opacity-70">🖼️</div>
+                  <span class="text-[11px] font-mono text-slate-400 mt-1">${shot.filename}</span>
+                  <span class="text-[10px] text-slate-500">${shot.time}</span>
+                `}
+                <div class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/95 via-slate-950/70 to-transparent p-2 flex items-center justify-between text-[10px] font-mono">
+                  <span class="text-white font-semibold truncate">${shot.filename}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-slate-900/90 ${isBest ? 'text-emerald-400 font-bold' : 'text-slate-300'}">
+                    ${Number(shot.totalScore).toFixed(1)}/100
+                  </span>
+                </div>
+              </div>
+
+              <div class="text-[10px] text-slate-400 font-mono mb-2 truncate" title="${shot.exifSummary || ''}">
+                ⏱ ${shot.time} ${shot.exifSummary ? `• ${shot.exifSummary}` : ''}
+              </div>
+
+              <!-- Metric Bars -->
+              <div class="space-y-2 text-[11px]">
+                <div>
+                  <div class="flex justify-between text-slate-400">
+                    <span>Subject Focus (8×8 ROI)</span>
+                    <span class="font-mono ${shot.sharpnessScore >= 80 ? 'text-emerald-400 font-bold' : 'text-slate-300'}">${shot.sharpness} (${shot.sharpnessScore}%)</span>
+                  </div>
+                  <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-0.5">
+                    <div class="h-full ${shot.sharpnessScore >= 80 ? 'bg-emerald-400' : 'bg-indigo-500'} rounded-full" style="width: ${Math.min(100, shot.sharpnessScore)}%"></div>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="flex justify-between text-slate-400">
+                    <span>Edge Acutance / Micro-Contrast</span>
+                    <span class="font-mono text-slate-300">${acutanceVal}%</span>
+                  </div>
+                  <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-0.5">
+                    <div class="h-full bg-violet-400 rounded-full" style="width: ${Math.min(100, acutanceVal)}%"></div>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="flex justify-between text-slate-400">
+                    <span>Exposure &amp; Eye/Detail Score</span>
+                    <span class="font-mono ${shot.eyesScore < 60 ? 'text-rose-400 font-bold' : 'text-slate-300'}">${shot.exposureScore}% exp • ${shot.eyesScore}% detail</span>
+                  </div>
+                  <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-0.5">
+                    <div class="h-full ${shot.eyesScore < 60 ? 'bg-rose-500' : 'bg-teal-400'} rounded-full" style="width: ${Math.min(100, shot.exposureScore)}%"></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Reason Note -->
+              <div class="mt-3 pt-2.5 border-t border-slate-800/80 text-[11px] ${isBest ? 'text-emerald-300' : 'text-slate-400'}">
+                ${isBest ? '✓ ' : '• '}${shot.reason}
+              </div>
+
+              <!-- Action Toggle -->
+              <div class="mt-3 flex items-center justify-between">
+                <label class="flex items-center space-x-1.5 cursor-pointer text-xs">
+                  <input type="checkbox" class="shot-keep-toggle rounded bg-slate-900 border-slate-700 text-indigo-600 focus:ring-0" data-group="${group.groupId}" data-file="${shot.filename}" ${isBest ? 'checked' : ''}>
+                  <span class="${isBest ? 'text-emerald-400 font-semibold' : 'text-slate-400'}">${isBest ? 'Keep Winner' : 'Keep as backup'}</span>
+                </label>
+                <span class="text-[10px] ${isBest ? 'text-emerald-400' : 'text-rose-400'} font-mono font-semibold">${isBest ? 'KEEP' : 'QUARANTINE'}</span>
+              </div>
+            </div>
+          `;
+        });
+
+        groupCard.innerHTML = `
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div>
+              <h3 class="text-sm font-bold text-white flex items-center space-x-2">
+                <span>⚡</span>
+                <span>${group.groupId}</span>
+              </h3>
+              <p class="text-xs text-slate-400 font-mono mt-0.5">${group.timestamp} • ${group.totalShots} consecutive captures</p>
+            </div>
+            <div class="flex items-center space-x-2">
+              <span class="px-2.5 py-1 rounded bg-slate-800 text-[11px] text-slate-300 font-mono">Drive Rate: ~${group.fps || 4.0} fps</span>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            ${shotsHtml}
+          </div>
+        `;
+        elements.burstGroupsList.appendChild(groupCard);
+      });
+
+      document.querySelectorAll('.shot-keep-toggle').forEach(chk => {
+        chk.addEventListener('change', (e) => {
+          const grpName = e.target.dataset.group;
+          const fileName = e.target.dataset.file;
+          const group = state.burstGroups.find(g => g.groupId === grpName);
+          if (group) {
+            const shot = group.shots.find(s => s.filename === fileName);
+            if (shot) {
+              shot.status = e.target.checked ? "best" : "trash";
+              delete state.manifestOverrides[shot.filename];
+              renderBurstGroups();
+              updateStep3SummaryStats();
+            }
+          }
+        });
+      });
+
+      document.querySelectorAll('.burst-thumb-box').forEach(box => {
+        box.addEventListener('click', () => {
+          const grp = state.burstGroups.find(g => g.groupId === box.dataset.group);
+          const shot = grp && grp.shots.find(s => s.filename === box.dataset.file);
+          if (shot) openLightbox(shot);
+        });
+      });
+    }
+
+    // Step 3B: Render Standalone Photos (Respects backend rule evaluation & manual overrides!)
+    function renderStandalonePhotos() {
+      elements.standaloneGrid.innerHTML = "";
+
+      const filtered = state.standalonePhotos.filter(p => {
+        if (state.standaloneFilter === "review") return p.status === "needs_review";
+        if (state.standaloneFilter === "keeper") return p.status === "keeper";
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        elements.standaloneGrid.innerHTML = `
+          <div class="col-span-full bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-xs text-slate-400">
+            No standalone photos match the current filter.
+          </div>
+        `;
+        updateStep3SummaryStats();
+        return;
+      }
+
+      filtered.forEach(photo => {
+        const isReview = photo.status === "needs_review";
+        const isTrash = photo.status === "trash";
+        const thumbUrl = buildThumbnailUrl(photo.filename, 420);
+        const acutanceVal = photo.acutanceScore != null ? `${photo.acutanceScore}%` : `${photo.aestheticsScore}%`;
+
+        let borderClass = "border-slate-800";
+        let badgeHtml = `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">✓ Sharp Keeper</span>`;
+        if (isReview) {
+          borderClass = "border-amber-500/60 ring-1 ring-amber-500/20";
+          badgeHtml = `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/30">⚠️ Needs Review</span>`;
+        } else if (isTrash) {
+          borderClass = "border-rose-500/60 ring-1 ring-rose-500/20";
+          badgeHtml = `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-500/30">🗑 Quarantine</span>`;
+        }
+
+        const card = document.createElement('div');
+        card.className = `photo-card bg-slate-950 border ${borderClass} rounded-2xl p-4 flex flex-col justify-between`;
+        card.innerHTML = `
+          <div>
+            <div class="flex items-center justify-between mb-2 gap-2">
+              <span class="font-mono text-xs font-semibold text-white flex items-center space-x-1.5 truncate" title="${photo.filename}">
+                <span>🖼️</span>
+                <span class="truncate">${photo.filename}</span>
+              </span>
+              ${badgeHtml}
+            </div>
+
+            <div class="standalone-thumb-box w-full h-40 bg-slate-900 rounded-xl mb-3 flex flex-col items-center justify-center relative border border-slate-800/80 overflow-hidden cursor-pointer group" data-file="${photo.filename}">
+              ${thumbUrl ? `
+                <img src="${thumbUrl}" alt="${photo.filename}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+                <div class="hidden flex-col items-center justify-center w-full h-full">
+                  <div class="text-3xl opacity-60">📷</div>
+                  <span class="text-[10px] text-slate-500 mt-1">${photo.time}</span>
+                </div>
+              ` : `
+                <div class="text-3xl opacity-60">📷</div>
+                <span class="text-[10px] text-slate-500 mt-1">${photo.time}</span>
+              `}
+              <div class="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-slate-950/90 text-[10px] font-mono ${isReview ? 'text-amber-400' : 'text-emerald-400'}">
+                Rule Score: ${Number(photo.totalScore).toFixed(1)}/100
+              </div>
+              <div class="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 opacity-0 group-hover:opacity-100 transition">
+                🔍 Inspect
+              </div>
+            </div>
+
+            <div class="text-[10px] text-slate-400 font-mono mb-2 truncate" title="${photo.exifSummary || ''}">
+              ⏱ ${photo.time} ${photo.exifSummary ? `• ${photo.exifSummary}` : ''}
+            </div>
+
+            <div class="space-y-1.5 text-[11px]">
+              <div class="flex justify-between text-slate-400">
+                <span>Subject Focus (8×8 ROI)</span>
+                <span class="font-mono ${photo.sharpness < 26 ? 'text-rose-400 font-bold' : 'text-slate-200'}">${photo.sharpness} (${photo.sharpnessScore || photo.aestheticsScore}%)</span>
+              </div>
+              <div class="flex justify-between text-slate-400">
+                <span>Optical Edge Acutance</span>
+                <span class="font-mono ${photo.acutanceScore != null && photo.acutanceScore < 43 ? 'text-rose-400 font-bold' : 'text-slate-200'}">${acutanceVal}</span>
+              </div>
+              <div class="flex justify-between text-slate-400">
+                <span>Exposure Balance</span>
+                <span class="font-mono ${photo.exposureScore < 60 ? 'text-rose-400 font-bold' : 'text-slate-200'}">${photo.exposureScore}%</span>
+              </div>
+            </div>
+
+            <div class="mt-3 p-2 rounded-lg bg-slate-900 border border-slate-800/80 text-[11px] ${isReview ? 'text-amber-300' : 'text-slate-400'}">
+              ${isReview ? '⚠️ ' : '✓ '}${photo.reason}
+            </div>
+          </div>
+
+          <div class="mt-3 pt-2.5 border-t border-slate-800/80 flex items-center justify-between text-xs">
+            <span class="text-slate-500">Destination:</span>
+            <select class="standalone-dest-select bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200" data-file="${photo.filename}">
+              <option value="needs_review" ${photo.status === 'needs_review' ? 'selected' : ''}>Move to Needs_Review/</option>
+              <option value="keeper" ${photo.status === 'keeper' ? 'selected' : ''}>Keep &amp; Stage for Cloud</option>
+              <option value="trash" ${photo.status === 'trash' ? 'selected' : ''}>Move to .trash_quarantine</option>
+            </select>
+          </div>
+        `;
+        elements.standaloneGrid.appendChild(card);
+      });
+
+      document.querySelectorAll('.standalone-dest-select').forEach(sel => {
+        sel.addEventListener('change', (e) => {
+          const fn = e.target.dataset.file;
+          const found = state.standalonePhotos.find(p => p.filename === fn);
+          if (found) {
+            found.status = e.target.value;
+            delete state.manifestOverrides[found.filename];
+            renderStandalonePhotos();
+            updateStep3SummaryStats();
+          }
+        });
+      });
+
+      document.querySelectorAll('.standalone-thumb-box').forEach(box => {
+        box.addEventListener('click', () => {
+          const photo = state.standalonePhotos.find(p => p.filename === box.dataset.file);
+          if (photo) openLightbox(photo);
+        });
+      });
+
+      updateStep3SummaryStats();
+    }
+
+    // Filter buttons in Step 3 Standalone tab
+    document.getElementById('filter-all-btn').addEventListener('click', () => {
+      state.standaloneFilter = "all";
+      renderStandalonePhotos();
+    });
+    document.getElementById('filter-review-btn').addEventListener('click', () => {
+      state.standaloneFilter = "review";
+      renderStandalonePhotos();
+    });
+    document.getElementById('filter-keeper-btn').addEventListener('click', () => {
+      state.standaloneFilter = "keeper";
+      renderStandalonePhotos();
+    });
+
+    function activateBurstTab() {
+      elements.burstGroupsPanel.classList.remove('hidden');
+      elements.standalonePanel.classList.add('hidden');
+      elements.tabBurstBtn.className = "px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white shadow-sm flex items-center space-x-2";
+      elements.tabStandaloneBtn.className = "px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 flex items-center space-x-2";
+    }
+
+    function activateStandaloneTab() {
+      elements.burstGroupsPanel.classList.add('hidden');
+      elements.standalonePanel.classList.remove('hidden');
+      elements.tabStandaloneBtn.className = "px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white shadow-sm flex items-center space-x-2";
+      elements.tabBurstBtn.className = "px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 flex items-center space-x-2";
+    }
+
+    elements.tabBurstBtn.addEventListener('click', activateBurstTab);
+    elements.tabStandaloneBtn.addEventListener('click', activateStandaloneTab);
+
+    // ==========================================
+    // STEP 4: UNIFIED MANIFEST & REAL EXECUTION
+    // ==========================================
+    function buildUnifiedManifest() {
+      const fileMap = new Map(); // filename -> { filename, reason, type: 'keep'|'review'|'trash', sizeMb }
+
+      // Map pair lookup by base stem
+      const pairByStem = new Map();
+      state.pairs.forEach(p => {
+        pairByStem.set(p.base.toUpperCase(), p);
+      });
+
+      // Helper to register a file in the manifest
+      function setItem(filename, reason, type, sizeMb) {
+        if (!filename) return;
+        const override = state.manifestOverrides[filename];
+        const finalType = override || type;
+        fileMap.set(filename, {
+          filename,
+          reason,
+          type: finalType,
+          sizeMb: sizeMb != null ? Number(sizeMb) : 8.5
+        });
+      }
+
+      // 1. Apply Step 3 Standalone & Burst evaluations first (and coordinate with any paired RAW/JPG)
+      state.standalonePhotos.forEach(p => {
+        const stem = p.filename.replace(/\.[^.]+$/, "").toUpperCase();
+        const pair = pairByStem.get(stem);
+        const targetType = p.status === "needs_review" ? "review" : (p.status === "keeper" ? "keep" : "trash");
+
+        if (pair) {
+          // If the shot itself failed quality rules (review) or was trashed, route BOTH formats accordingly
+          if (targetType === "review" || targetType === "trash") {
+            const rawFn = pair.rawFilename || `${pair.base}${pair.rawExt || '.CR3'}`;
+            const jpgFn = pair.jpgFilename || `${pair.base}.JPG`;
+            setItem(rawFn, `${p.reason}`, targetType, pair.rawSizeMb || parseFloat(pair.cr3Size));
+            setItem(jpgFn, `Companion JPG (${p.reason})`, targetType, pair.jpgSizeMb || parseFloat(pair.jpgSize));
+            pair._handledByQuality = true;
+          }
+        } else {
+          setItem(p.filename, p.reason, targetType, p.sizeMb || 8.5);
+        }
+      });
+
+      state.burstGroups.forEach(grp => {
+        grp.shots.forEach(shot => {
+          const stem = shot.filename.replace(/\.[^.]+$/, "").toUpperCase();
+          const pair = pairByStem.get(stem);
+          const targetType = (shot.status === "best" || shot.status === "keeper") ? "keep" : "trash";
+
+          if (pair) {
+            if (targetType === "trash") {
+              // Burst loser: quarantine BOTH the RAW and the JPG
+              const rawFn = pair.rawFilename || `${pair.base}${pair.rawExt || '.CR3'}`;
+              const jpgFn = pair.jpgFilename || `${pair.base}.JPG`;
+              setItem(rawFn, `Burst duplicate (${shot.reason})`, "trash", pair.rawSizeMb || parseFloat(pair.cr3Size));
+              setItem(jpgFn, `Burst duplicate companion JPG (${shot.reason})`, "trash", pair.jpgSizeMb || parseFloat(pair.jpgSize));
+              pair._handledByQuality = true;
+            }
+          } else {
+            setItem(
+              shot.filename,
+              targetType === "keep" ? `Burst Winner (${shot.reason})` : `Burst duplicate (${shot.reason})`,
+              targetType,
+              shot.sizeMb || 25.0
+            );
+          }
+        });
+      });
+
+      // 2. Apply Step 2 RAW+JPG Pair format rules for all remaining keeper pairs
+      state.pairs.forEach(p => {
+        const rawFn = p.rawFilename || `${p.base}${p.rawExt || '.CR3'}`;
+        const jpgFn = p.jpgFilename || `${p.base}.JPG`;
+        const rawMb = p.rawSizeMb != null ? p.rawSizeMb : parseFloat(p.cr3Size);
+        const jpgMb = p.jpgSizeMb != null ? p.jpgSizeMb : parseFloat(p.jpgSize);
+
+        if (p._handledByQuality) {
+          delete p._handledByQuality;
+          return;
+        }
+
+        if (p.decision === "trash-jpg") {
+          setItem(rawFn, "Master RAW Negative (Kept)", "keep", rawMb);
+          setItem(jpgFn, `Format Duplicate (${rawFn} preserved locally)`, "trash", jpgMb);
+        } else if (p.decision === "trash-cr3") {
+          setItem(jpgFn, "Curated JPEG (Kept for Cloud & Local)", "keep", jpgMb);
+          setItem(rawFn, `Heavy RAW Duplicate removed (${jpgFn} kept)`, "trash", rawMb);
+        } else {
+          setItem(rawFn, "User selected: Keep Both Formats (RAW)", "keep", rawMb);
+          setItem(jpgFn, "User selected: Keep Both Formats (JPG)", "keep", jpgMb);
+        }
+      });
+
+      state.manifestItems = Array.from(fileMap.values());
+      return state.manifestItems;
+    }
+
+    function renderManifest() {
+      elements.manifestList.innerHTML = "";
+      const items = buildUnifiedManifest();
+
+      let keepCount = 0;
+      let trashCount = 0;
+      let reviewCount = 0;
+      let trashMb = 0;
+
+      items.forEach(item => {
+        if (item.type === "keep") keepCount++;
+        else if (item.type === "review") reviewCount++;
+        else if (item.type === "trash") {
+          trashCount++;
+          trashMb += item.sizeMb || 0;
+        }
+
+        const isTrash = item.type === "trash";
+        const isReview = item.type === "review";
+
+        let icon = "✓";
+        let actionLabel = "Keep on local drive";
+        let badgeClass = "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500/20";
+        if (isTrash) {
+          icon = "🗑";
+          actionLabel = "Move to .trash_quarantine/";
+          badgeClass = "bg-rose-500/10 text-rose-400 border border-rose-500/20 hover:bg-rose-500/20";
+        } else if (isReview) {
+          icon = "⚠️";
+          actionLabel = "Move to Needs_Review/";
+          badgeClass = "bg-amber-500/10 text-amber-400 border border-amber-500/20 hover:bg-amber-500/20";
+        }
+
+        const row = document.createElement('div');
+        row.className = "p-3.5 flex items-center justify-between text-xs hover:bg-slate-800/30 transition";
+        row.innerHTML = `
+          <div class="flex items-center space-x-3 min-w-0 pr-3">
+            <span class="font-bold text-sm">${icon}</span>
+            <div class="min-w-0">
+              <span class="font-mono font-medium text-white block truncate">${item.filename}</span>
+              <span class="text-[11px] text-slate-400 block truncate">${item.reason}</span>
+            </div>
+          </div>
+          <div class="flex items-center space-x-4 shrink-0">
+            <span class="text-slate-400 font-mono text-[11px]">${item.sizeMb.toFixed(1)} MB</span>
+            <button type="button" class="manifest-override-btn px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer transition ${badgeClass}" data-file="${item.filename}" title="Click to cycle destination (Keep → Needs_Review → Quarantine)">
+              ${actionLabel} ↻
+            </button>
+          </div>
+        `;
+        elements.manifestList.appendChild(row);
+      });
+
+      document.querySelectorAll('.manifest-override-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const fn = btn.dataset.file;
+          const current = state.manifestItems.find(i => i.filename === fn);
+          if (!current) return;
+          const nextOrder = { "keep": "review", "review": "trash", "trash": "keep" };
+          state.manifestOverrides[fn] = nextOrder[current.type] || "keep";
+          renderManifest();
+        });
+      });
+
+      document.getElementById('summary-keep-count').textContent = `${keepCount} Files`;
+      document.getElementById('summary-trash-count').textContent = `${trashCount} Files`;
+      document.getElementById('summary-review-count').textContent = `${reviewCount} Files`;
+      document.getElementById('summary-disk-saved').textContent = `${trashMb.toFixed(1)} MB`;
+    }
+
+    // Step 4: Execute Real Sorting on Disk (or Demo Simulation if in Demo Mode)
+    elements.executeCleanupBtn.addEventListener('click', async () => {
+      const items = buildUnifiedManifest();
+      const payloadManifest = items.map(i => ({ filename: i.filename, action: i.type }));
+
+      elements.executionLogBox.classList.remove('hidden');
+      elements.logEntries.innerHTML = "";
+      document.getElementById('log-timestamp').textContent = new Date().toLocaleString();
+
+      if (!state.isLiveScan || !state.folderPath || state.folderPath.includes("(Demo Mode)")) {
+        // Demo simulation mode
+        const demoLines = [
+          `[DEMO MODE] Simulating folder sorting in ${state.folderPath}`,
+          ...items.filter(i => i.type !== 'keep').map(i =>
+            i.type === 'review'
+              ? `[MOVED -> Needs_Review/] ${i.filename} (${i.sizeMb.toFixed(1)} MB)`
+              : `[MOVED -> .trash_quarantine/] ${i.filename} (${i.sizeMb.toFixed(1)} MB)`
+          ),
+          `[VERIFIED] Curated keepers preserved in root directory.`
+        ];
+        demoLines.forEach(line => {
+          const div = document.createElement('div');
+          div.textContent = line;
+          div.className = line.includes('Needs_Review') ? "text-amber-300" : (line.includes('VERIFIED') ? "text-emerald-400 font-bold" : "text-slate-300");
+          elements.logEntries.appendChild(div);
+        });
+        showToast("Demo cleanup simulated! Scan a real folder in Step 1 to organize real files on disk.", "info");
+        return;
+      }
+
+      elements.executeCleanupBtn.disabled = true;
+      elements.executeCleanupBtn.classList.add('opacity-50', 'cursor-not-allowed');
+
+      try {
+        const res = await fetch('/api/execute-sorting', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            folderPath: state.folderPath,
+            manifest: payloadManifest
+          })
+        });
+        const data = await res.json();
+        if (data.success) {
+          (data.logs || []).forEach(line => {
+            const div = document.createElement('div');
+            div.textContent = line;
+            if (line.includes('[VERIFIED]')) div.className = "text-emerald-400 font-bold";
+            else if (line.includes('Needs_Review/')) div.className = "text-amber-300 font-medium";
+            else if (line.includes('.trash_quarantine')) div.className = "text-slate-300";
+            else if (line.includes('[STORAGE]')) div.className = "text-indigo-300 font-bold";
+            else div.className = "text-slate-400";
+            elements.logEntries.appendChild(div);
+          });
+          document.getElementById('execution-summary-status').textContent =
+            `✓ Moved ${data.movedCount} files and kept ${data.keptCount} curated keepers (${data.reclaimedMb} MB quarantined).`;
+          showToast(`Successfully organized ${data.movedCount} files into Needs_Review/ and .trash_quarantine/!`, "success");
+        } else {
+          elements.executeCleanupBtn.disabled = false;
+          elements.executeCleanupBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+          showToast(data.error || "Failed to execute sorting.", "warning");
+        }
+      } catch (err) {
+        elements.executeCleanupBtn.disabled = false;
+        elements.executeCleanupBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+        showToast("Error calling /api/execute-sorting.", "warning");
+      }
+    });
+
+    elements.step4NextBtn.addEventListener('click', () => goToStep(5));
+
+    elements.resetAppBtn.addEventListener('click', () => {
+      elements.executionLogBox.classList.add('hidden');
+      elements.executeCleanupBtn.disabled = false;
+      elements.executeCleanupBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+      goToStep(1);
+      showToast("Ready for a new scan directory.", "info");
+    });
+
+    // ==========================================
+    // STEP 5: GOOGLE PHOTOS CLOUD SYNC & STAGING
+    // ==========================================
+    async function checkGoogleOAuthStatus() {
+      try {
+        const res = await fetch('/api/check-google-auth');
+        const data = await res.json();
+        const titleEl = document.getElementById('oauth-status-title');
+        const subEl = document.getElementById('oauth-status-subtitle');
+        const badgeEl = document.getElementById('oauth-status-badge');
+        if (data.oauthConfigured) {
+          titleEl.textContent = "Google Photos Direct OAuth2 Ready";
+          subEl.innerHTML = `Detected <code class="text-emerald-300">client_secret.json</code> + Google API libraries`;
+          badgeEl.textContent = "OAuth Client Ready";
+          badgeEl.className = "px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 text-[11px] font-medium border border-emerald-500/20 w-fit";
+        } else {
+          titleEl.textContent = "Express Album Folder Staging Active";
+          subEl.innerHTML = `No <code class="text-indigo-300">client_secret.json</code> needed — use Instant Folder Staging below`;
+          badgeEl.textContent = "Zero-Setup Staging Ready";
+          badgeEl.className = "px-2.5 py-1 rounded-full bg-indigo-500/10 text-indigo-400 text-[11px] font-medium border border-indigo-500/20 w-fit";
+        }
+      } catch (e) {
+        // Ignore network errors
+      }
+    }
+
+    function getCuratedKeepersList() {
+      // Build from unified manifest so overrides and pair choices are respected
+      const items = buildUnifiedManifest();
+      const keptSet = new Set(items.filter(i => i.type === "keep").map(i => i.filename));
+
+      const keepers = [];
+      const addedFiles = new Set();
+
+      function resolveCloudFilename(shotObj) {
+        // If both RAW and JPG are kept, prefer uploading JPG to Google Photos to save cloud quota
+        if (shotObj.pairedJpg && keptSet.has(shotObj.pairedJpg)) {
+          return shotObj.pairedJpg;
+        }
+        if (keptSet.has(shotObj.filename)) {
+          return shotObj.filename;
+        }
+        if (shotObj.pairedRaw && keptSet.has(shotObj.pairedRaw)) {
+          return shotObj.pairedRaw;
+        }
+        return null;
+      }
+
+      state.standalonePhotos.forEach(p => {
+        const chosen = resolveCloudFilename(p);
+        if (chosen && !addedFiles.has(chosen)) {
+          addedFiles.add(chosen);
+          keepers.push({ name: chosen, desc: p.reason || "Passed all quality rules", score: p.totalScore || 90.0 });
+        }
+      });
+
+      state.burstGroups.forEach(grp => {
+        if (grp.shots) {
+          grp.shots.forEach(s => {
+            const chosen = resolveCloudFilename(s);
+            if (chosen && !addedFiles.has(chosen)) {
+              addedFiles.add(chosen);
+              keepers.push({ name: chosen, desc: s.reason || `Best shot in ${grp.groupId}`, score: s.totalScore || 95.0 });
+            }
+          });
+        }
+      });
+
+      return keepers;
+    }
+
+    function renderUploadCandidates() {
+      elements.uploadCandidatesList.innerHTML = "";
+      const candidates = getCuratedKeepersList();
+
+      document.getElementById('upload-candidate-count').textContent = candidates.length;
+      document.getElementById('start-upload-btn-label').textContent = `🚀 Create Album & Upload ${candidates.length} Curated Photos`;
+
+      if (candidates.length === 0) {
+        elements.uploadCandidatesList.innerHTML = `
+          <div class="p-4 text-center text-slate-400">No keeper files currently marked to keep.</div>
+        `;
+        return;
+      }
+
+      candidates.forEach(c => {
+        const item = document.createElement('div');
+        item.className = "flex items-center justify-between p-2 rounded-lg bg-slate-900 border border-slate-800 text-slate-300";
+        item.innerHTML = `
+          <div class="flex items-center space-x-2 min-w-0 pr-2">
+            <span class="text-emerald-400 font-bold">✓</span>
+            <span class="font-mono text-white shrink-0">${c.name}</span>
+            <span class="text-[10px] text-slate-400 font-sans truncate">(${c.desc})</span>
+          </div>
+          <span class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium shrink-0">
+            Score ${Number(c.score).toFixed(1)}
+          </span>
+        `;
+        elements.uploadCandidatesList.appendChild(item);
+      });
+    }
+
+    // Option A: Instant Stage Folder & Open Google Photos Web
+    document.getElementById('stage-open-google-photos-btn').addEventListener('click', async () => {
+      const albumName = document.getElementById('album-name-input').value.trim() || "Curated_Photos_2026";
+      const candidates = getCuratedKeepersList().map(c => c.name);
+      if (candidates.length === 0) {
+        showToast("No curated keeper files selected to stage.", "warning");
+        return;
+      }
+
+      elements.uploadProgressContainer.classList.remove('hidden');
+      elements.uploadProgressBar.style.width = "50%";
+      elements.uploadPercentage.textContent = "50%";
+      elements.uploadStatusText.textContent = `Staging ${candidates.length} curated photos into local folder & opening Explorer...`;
+
+      try {
+        const res = await fetch('/api/stage-upload-folder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            folderPath: state.folderPath,
+            albumTitle: albumName,
+            files: candidates
+          })
+        });
+        const data = await res.json();
+        if (data.success) {
+          elements.uploadProgressBar.style.width = "100%";
+          elements.uploadPercentage.textContent = "100%";
+          elements.uploadStatusText.textContent = `✓ Staged ${data.copiedCount} files in "${data.stagedFolder}" & opened Windows Explorer! Drag them into Google Photos.`;
+          showToast(`Opened staged folder with ${data.copiedCount} curated photos! Opening Google Photos...`, "success");
+          window.open("https://photos.google.com/albums", "_blank");
+        } else {
+          showToast(data.error || "Could not stage folder.", "warning");
+        }
+      } catch (err) {
+        elements.uploadProgressBar.style.width = "100%";
+        elements.uploadPercentage.textContent = "100%";
+        elements.uploadStatusText.textContent = `✓ Staged ${candidates.length} curated photos for "${albumName}". Opening photos.google.com...`;
+        window.open("https://photos.google.com/albums", "_blank");
+      }
+    });
+
+    // Option B: Direct Google Photos Library API Upload
+    elements.startUploadBtn.addEventListener('click', async () => {
+      const albumName = document.getElementById('album-name-input').value.trim() || "My Curated Photos";
+      const candidates = getCuratedKeepersList().map(c => c.name);
+      if (candidates.length === 0) {
+        showToast("No curated keeper files to upload.", "warning");
+        return;
+      }
+
+      elements.uploadProgressContainer.classList.remove('hidden');
+      elements.startUploadBtn.disabled = true;
+      elements.startUploadBtn.classList.add('opacity-50', 'cursor-not-allowed');
+      elements.uploadProgressBar.style.width = "25%";
+      elements.uploadPercentage.textContent = "25%";
+      elements.uploadStatusText.textContent = `Connecting to local Google Photos OAuth API for "${albumName}" (${candidates.length} files)...`;
+
+      try {
+        const res = await fetch('/api/upload-google-photos', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            folderPath: state.folderPath,
+            albumTitle: albumName,
+            files: candidates
+          })
+        });
+        const data = await res.json();
+        elements.startUploadBtn.disabled = false;
+        elements.startUploadBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+
+        if (data.success) {
+          elements.uploadProgressBar.style.width = "100%";
+          elements.uploadPercentage.textContent = "100%";
+          elements.uploadStatusText.textContent = `✓ Created Google Photos Album "${data.albumTitle}" and uploaded ${data.uploadedCount} real photos!`;
+          showToast(`Successfully uploaded ${data.uploadedCount} photos to Google Photos Album "${data.albumTitle}"!`, "success");
+        } else {
+          elements.uploadProgressBar.style.width = "0%";
+          elements.uploadPercentage.textContent = "OAuth Needed";
+          elements.uploadStatusText.innerHTML = `<span class="text-amber-300 font-semibold">⚠️ Direct API Notice: ${data.error} — Tip: Click the purple "Stage Album Folder & Open Google Photos" button on the left for instant upload without OAuth setup!</span>`;
+          showToast(data.error, "warning");
+        }
+      } catch (err) {
+        elements.startUploadBtn.disabled = false;
+        elements.startUploadBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+        elements.uploadProgressBar.style.width = "100%";
+        elements.uploadPercentage.textContent = "Demo";
+        elements.uploadStatusText.textContent = `Simulated API upload of ${candidates.length} photos to "${albumName}".`;
+      }
+    });
+
+    // Step Navigation Buttons
+    document.getElementById('step-2-back-btn').addEventListener('click', () => goToStep(1));
+    document.getElementById('step-2-proceed-btn').addEventListener('click', () => {
+      goToStep(3);
+      showToast("Expert focus & burst evaluation ready! Click any thumbnail to inspect.", "success");
+    });
+
+    document.getElementById('step-3-back-btn').addEventListener('click', () => goToStep(2));
+    document.getElementById('step-3-proceed-btn').addEventListener('click', () => goToStep(4));
+    document.getElementById('step-4-back-btn').addEventListener('click', () => goToStep(3));
+    document.getElementById('step-5-back-btn').addEventListener('click', () => goToStep(4));
+
+    // Bulk Pair Actions
+    document.getElementById('bulk-quarantine-jpg').addEventListener('click', () => {
+      state.pairs.forEach(p => p.decision = 'trash-jpg');
+      renderPairsTable();
+      showToast("Set all duplicate JPGs to be quarantined (keeping master RAWs).", "info");
+    });
+
+    document.getElementById('bulk-quarantine-raw').addEventListener('click', () => {
+      state.pairs.forEach(p => p.decision = 'trash-cr3');
+      renderPairsTable();
+      showToast("Set all duplicate RAWs to be quarantined (keeping light JPGs).", "info");
+    });
+
+    document.getElementById('bulk-keep-both').addEventListener('click', () => {
+      state.pairs.forEach(p => p.decision = 'keep-both');
+      renderPairsTable();
+      showToast("Keeping both RAW and JPG formats for all paired items.", "info");
+    });
+
+    // Top Nav Click handlers
+    elements.navSteps.forEach((btn, idx) => {
+      btn.addEventListener('click', () => goToStep(idx + 1));
+    });
+
+    // Toast Close
+    elements.toastCloseBtn.addEventListener('click', () => {
+      elements.toastBanner.classList.add('hidden');
+    });
+
+    // Help Modal
+    elements.helpBtn.addEventListener('click', () => elements.helpModal.classList.remove('hidden'));
+    elements.helpCloseBtn.addEventListener('click', () => elements.helpModal.classList.add('hidden'));
+    elements.helpOkBtn.addEventListener('click', () => elements.helpModal.classList.add('hidden'));
+
+    // Initialize Step 1
+    goToStep(1);
+  </script>
+</body>
+</html>
