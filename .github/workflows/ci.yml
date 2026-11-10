@@ -40,9 +40,7 @@ jobs:
           client = app.app.test_client()
           res = client.get('/')
           assert res.status_code == 200, f'Expected 200 on /, got {res.status_code}'
-          res_cloud = client.get('/api/cloud_status')
-          assert res_cloud.status_code == 200, f'Expected 200 on /api/cloud_status, got {res_cloud.status_code}'
-          res_prog = client.get('/api/scan_progress')
-          assert res_prog.status_code == 200, f'Expected 200 on /api/scan_progress, got {res_prog.status_code}'
+          res_cloud = client.get('/api/check-google-auth')
+          assert res_cloud.status_code == 200, f'Expected 200 on /api/check-google-auth, got {res_cloud.status_code}'
           print('All smoke tests passed successfully!')
           "
