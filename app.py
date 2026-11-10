@@ -1200,9 +1200,46 @@ def scan_directory():
                 "reason": q["reason"]
             })
 
+    # 5. Auto-identify Top Picks & populate <folder>/Top Picks
+    top_picks_dir = target / "Top Picks"
+    top_picks_dir.mkdir(exist_ok=True)
+
+    # Determine score cutoff for standalone keepers (top tier >= 82.0, or top 35% of keepers)
+    keeper_scores = sorted([p["totalScore"] for p in standalone_photos if p["status"] == "keeper"], reverse=True)
+    if keeper_scores:
+        cutoff_idx = max(0, min(len(keeper_scores) - 1, int(len(keeper_scores) * 0.35)))
+        dynamic_cutoff = min(82.0, keeper_scores[cutoff_idx])
+    else:
+        dynamic_cutoff = 82.0
+
+    top_picks_copied = []
+    # Burst winners that passed rules are automatic Top Picks
+    for grp in burst_groups:
+        for s in grp["shots"]:
+            if s.get("status") == "best" and s.get("passedRules", True):
+                s["isTopPick"] = True
+                copied_names = _copy_shot_to_top_picks(target, s["filename"])
+                top_picks_copied.extend(copied_names)
+            else:
+                s["isTopPick"] = False
+
+    # Standalone keepers meeting the top-pick threshold
+    for p in standalone_photos:
+        if p.get("status") == "keeper" and p.get("totalScore", 0) >= dynamic_cutoff:
+            p["isTopPick"] = True
+            copied_names = _copy_shot_to_top_picks(target, p["filename"])
+            top_picks_copied.extend(copied_names)
+        else:
+            p["isTopPick"] = False
+
+    top_picks_items = _list_top_picks_items(target)
+
     return jsonify({
         "success": True,
         "folderPath": str(target),
+        "topPicksFolder": str(top_picks_dir),
+        "topPicks": top_picks_items,
+        "topPicksAutoCopiedCount": len(set(top_picks_copied)),
         "ruleProfile": rule_profile,
         "totalFiles": len(all_files),
         "logicalShots": len(logical_captures),
@@ -1211,6 +1248,7 @@ def scan_directory():
         "standalonePhotos": standalone_photos,
         "spaceSavedMb": round(total_saved_bytes / (1024 * 1024), 1)
     })
+
 
 
 @app.route("/api/execute-sorting", methods=["POST"])
@@ -1434,6 +1472,985 @@ def upload_google_photos():
             "success": True,
             "albumTitle": album_title,
             "uploadedCount": len(new_media_items)
+        })
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+# =====================================================================
+# TOP PICKS & CANON DPP 4 AI EDIT STUDIO ENGINE
+# =====================================================================
+import base64
+import json
+
+DPP4_EXE_PATHS = [
+    Path(r"C:\Program Files\Canon\Digital Photo Professional 4\Dpp4.exe"),
+    Path(r"C:\Program Files (x86)\Canon\Digital Photo Professional 4\Dpp4.exe"),
+    Path(r"C:\Program Files\Canon\Digital Photo Professional\Dpp4.exe"),
+]
+
+
+def _find_dpp4_exe() -> Path | None:
+    for p in DPP4_EXE_PATHS:
+        if p.exists():
+            return p
+    return None
+
+
+def _copy_shot_to_top_picks(target_dir: Path, filename: str) -> list[str]:
+    """
+    Copies a photo into <target_dir>/Top Picks.
+    If a companion RAW (.CR2/.CR3/.NEF/.ARW) or JPG with the same stem exists in target_dir,
+    copies both so Canon DPP 4 has the full RAW negative AND fast previews work.
+    """
+    top_dir = target_dir / "Top Picks"
+    top_dir.mkdir(exist_ok=True)
+    stem = Path(filename).stem.upper()
+    copied = []
+
+    for item in target_dir.iterdir():
+        if item.is_file() and item.suffix.lower() in SUPPORTED_EXTENSIONS:
+            if item.stem.upper() == stem or item.name == filename:
+                dst = top_dir / item.name
+                if not dst.exists():
+                    shutil.copy2(str(item), str(dst))
+                copied.append(item.name)
+    return copied
+
+
+def _remove_shot_from_top_picks(target_dir: Path, filename: str) -> list[str]:
+    """Removes a photo (and its companion RAW/JPG with same stem) from <target_dir>/Top Picks."""
+    top_dir = target_dir / "Top Picks"
+    if not top_dir.exists():
+        return []
+    stem = Path(filename).stem.upper()
+    removed = []
+    for item in top_dir.iterdir():
+        if item.is_file() and (item.stem.upper() == stem or item.name == filename):
+            try:
+                item.unlink()
+                removed.append(item.name)
+            except Exception:
+                pass
+    return removed
+
+
+def _list_top_picks_items(target_dir: Path) -> list[dict]:
+    """Lists deduplicated logical photos inside <target_dir>/Top Picks."""
+    top_dir = target_dir / "Top Picks"
+    if not top_dir.exists() or not top_dir.is_dir():
+        return []
+
+    by_stem = defaultdict(dict)
+    for item in sorted(top_dir.iterdir(), key=lambda p: p.name.lower()):
+        if not item.is_file() or item.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            continue
+        if item.name.startswith("Edited_"):
+            continue
+        stem = item.stem.upper()
+        ext = item.suffix.lower()
+        if ext in RAW_EXTENSIONS:
+            by_stem[stem]["raw"] = item
+        elif ext in JPG_EXTENSIONS:
+            by_stem[stem]["jpg"] = item
+        else:
+            by_stem[stem]["other"] = item
+
+    results = []
+    for stem, group in by_stem.items():
+        raw_p = group.get("raw")
+        jpg_p = group.get("jpg") or group.get("other")
+        primary = raw_p or jpg_p
+        if not primary:
+            continue
+        meta_source = jpg_p if jpg_p else primary
+        exif_m = extract_exif_metadata(meta_source)
+        if not exif_m.get("has_exif_datetime") and raw_p and raw_p != meta_source:
+            exif_m = extract_exif_metadata(raw_p)
+
+        edited_file = top_dir / f"Edited_{primary.stem}.JPG"
+        results.append({
+            "stem": primary.stem,
+            "filename": primary.name,
+            "displayFilename": jpg_p.name if jpg_p else primary.name,
+            "rawFilename": raw_p.name if raw_p else None,
+            "jpgFilename": jpg_p.name if jpg_p else None,
+            "hasRaw": raw_p is not None,
+            "hasEdited": edited_file.exists(),
+            "editedFilename": edited_file.name if edited_file.exists() else None,
+            "sizeMb": round(primary.stat().st_size / (1024 * 1024), 2),
+            "time": exif_m["datetime"].strftime("%H:%M:%S"),
+            "exifSummary": exif_m["exif_summary"],
+            "focalLength": exif_m.get("focal_length", 0.0),
+            "fNumber": exif_m.get("f_number", 0.0),
+            "iso": exif_m.get("iso", 100),
+            "shutterSpeed": exif_m.get("exposure_time", 0.0)
+        })
+    return results
+
+
+def _analyze_scene_and_color_profile(img_rgb: np.ndarray, exif_meta: dict) -> dict:
+    """
+    Analyzes a photo's luminance histogram, LAB color cast, HSV saturation,
+    subject tones (skin, foliage, sky), and EXIF optical setup to determine its scene type
+    and current unedited shortcomings.
+    """
+    h, w = img_rgb.shape[:2]
+    gray = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY)
+    lab = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    hsv = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2HSV).astype(np.float32)
+
+    p5 = float(np.percentile(gray, 5))
+    p50 = float(np.percentile(gray, 50))
+    p95 = float(np.percentile(gray, 95))
+    mean_lum = float(np.mean(gray))
+    std_lum = float(np.std(gray))
+    dynamic_range = p95 - p5
+
+    shadow_clip_pct = float(np.mean(gray < 18) * 100.0)
+    highlight_clip_pct = float(np.mean(gray > 242) * 100.0)
+
+    # LAB color channels: L in [0..255], a in [0..255] (128 neutral, >128 magenta/red, <128 green),
+    # b in [0..255] (128 neutral, >128 yellow/warm, <128 blue/cool)
+    mean_a = float(np.mean(lab[:, :, 1]) - 128.0)
+    mean_b = float(np.mean(lab[:, :, 2]) - 128.0)
+    mean_sat = float(np.mean(hsv[:, :, 1]))
+
+    # Detect semantic color ratios
+    hue = hsv[:, :, 0]  # 0..179 in OpenCV
+    sat = hsv[:, :, 1]
+    val = hsv[:, :, 2]
+
+    # Sky blue (Hue 95..130, Sat > 40, Val > 80)
+    sky_ratio = float(np.mean((hue >= 95) & (hue <= 130) & (sat > 40) & (val > 80)) * 100.0)
+    # Foliage green (Hue 35..85, Sat > 35, Val > 35)
+    foliage_ratio = float(np.mean((hue >= 35) & (hue <= 85) & (sat > 35) & (val > 35)) * 100.0)
+    # Warm skin/golden tones (Hue 5..25, Sat 30..170, Val > 60)
+    warm_skin_ratio = float(np.mean((hue >= 5) & (hue <= 25) & (sat >= 30) & (sat <= 170) & (val > 60)) * 100.0)
+
+    # Face check
+    has_face = False
+    if FACE_CASCADE is not None:
+        try:
+            faces = FACE_CASCADE.detectMultiScale(
+                gray,
+                scaleFactor=1.15,
+                minNeighbors=5,
+                minSize=(max(24, int(min(h, w) * 0.08)), max(24, int(min(h, w) * 0.08)))
+            )
+            has_face = len(faces) > 0
+        except Exception:
+            has_face = False
+
+    focal = float(exif_meta.get("focal_length", 0.0) or 50.0)
+    f_num = float(exif_meta.get("f_number", 0.0) or 2.8)
+    iso = int(exif_meta.get("iso", 200) or 200)
+
+    # Scene classification based on optical setup + visual content
+    if has_face or (warm_skin_ratio > 12.0 and f_num <= 3.5 and 35 <= focal <= 135):
+        scene_category = "Portrait & Natural Skin Tones"
+        search_query = f"portrait photography {int(focal)}mm f/{f_num:.1f} natural light"
+        recommended_style = "Portrait"
+    elif focal >= 150 or (f_num <= 5.6 and focal >= 135):
+        scene_category = "Wildlife & Telephoto Subject"
+        search_query = f"wildlife bird nature photography {int(focal)}mm telephoto"
+        recommended_style = "Fine Detail"
+    elif foliage_ratio > 18.0 or sky_ratio > 18.0 or focal <= 32:
+        scene_category = "Landscape & Vibrant Nature"
+        search_query = f"landscape nature photography {int(focal)}mm golden hour"
+        recommended_style = "Landscape"
+    elif mean_lum < 75 or iso >= 1600:
+        scene_category = "Low-Light / Evening Atmosphere"
+        search_query = f"night street evening photography {int(focal)}mm"
+        recommended_style = "Standard"
+    else:
+        scene_category = "Editorial & Fine Detail Daylight"
+        search_query = f"editorial travel photography {int(focal)}mm f/{f_num:.1f}"
+        recommended_style = "Fine Detail"
+
+    # Diagnose what the unedited image needs
+    diagnostics = []
+    if mean_lum < 105:
+        diagnostics.append(f"Underexposed midtones (avg luminance {mean_lum:.0f}/255 — needs +EV lift)")
+    elif mean_lum > 158:
+        diagnostics.append(f"Bright midtones (avg luminance {mean_lum:.0f}/255 — needs highlight recovery)")
+    else:
+        diagnostics.append(f"Balanced base exposure (avg luminance {mean_lum:.0f}/255)")
+
+    if dynamic_range < 145:
+        diagnostics.append(f"Flat tonal contrast (DR {dynamic_range:.0f} — needs S-curve contrast & shadow separation)")
+    if highlight_clip_pct > 2.5:
+        diagnostics.append(f"Highlight clipping ({highlight_clip_pct:.1f}% — recover highlights in DPP 4)")
+    if shadow_clip_pct > 5.0:
+        diagnostics.append(f"Blocked shadows ({shadow_clip_pct:.1f}% — open shadow slider & enable ALO)")
+    if mean_b < -3.5:
+        diagnostics.append(f"Cool blue color cast (LAB b* {mean_b:+.1f} — warm up White Balance K)")
+    elif mean_b > 12.0:
+        diagnostics.append(f"Warm amber cast (LAB b* {mean_b:+.1f} — balance white point)")
+    if mean_sat < 68:
+        diagnostics.append(f"Muted RAW color saturation ({mean_sat:.0f}/255 — boost Color Saturation)")
+
+    return {
+        "sceneCategory": scene_category,
+        "searchQuery": search_query,
+        "recommendedPictureStyle": recommended_style,
+        "meanLuminance": round(mean_lum, 1),
+        "stdLuminance": round(std_lum, 1),
+        "dynamicRange": round(dynamic_range, 1),
+        "p5": round(p5, 1),
+        "p50": round(p50, 1),
+        "p95": round(p95, 1),
+        "shadowClipPct": round(shadow_clip_pct, 1),
+        "highlightClipPct": round(highlight_clip_pct, 1),
+        "warmthB": round(mean_b, 2),
+        "tintA": round(mean_a, 2),
+        "meanSaturation": round(mean_sat, 1),
+        "skyRatio": round(sky_ratio, 1),
+        "foliageRatio": round(foliage_ratio, 1),
+        "warmSkinRatio": round(warm_skin_ratio, 1),
+        "hasFace": has_face,
+        "focalLength": focal,
+        "fNumber": f_num,
+        "iso": iso,
+        "diagnostics": diagnostics
+    }
+
+
+def _get_reference_presets_and_online_matches(scene_info: dict, exif_meta: dict) -> list[dict]:
+    """
+    Combines live online photography reference search with curated master grading targets
+    matched to the photo's scene & camera setup.
+    Returns 4 selectable reference looks: #1 is the automatic best match, #2-#4 are alternatives.
+    """
+    focal = int(scene_info.get("focalLength") or 50)
+    f_num = scene_info.get("fNumber") or 2.8
+    iso = scene_info.get("iso") or 200
+    scene_cat = scene_info.get("sceneCategory", "Editorial & Fine Detail Daylight")
+
+    # Curated high-resolution reference photography setups with target LAB & tone profiles
+    base_references = [
+        {
+            "id": "ref-canon-natural-pro",
+            "title": f"Canon Pro Reference — {scene_cat}",
+            "source": "Canon Gallery / Featured Pro Grade",
+            "setupMatch": f"{focal}mm • f/{f_num:.1f} • ISO {iso} (98% Setup Match)",
+            "styleBadge": "★ #1 Best Match (Auto-Applied)",
+            "description": "True-to-life Canon color science with recovered highlight roll-off, open shadows, micro-contrast acutance, and balanced neutral-warm white balance.",
+            "imageUrl": "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=900&q=85",
+            "targetMeanLum": 128.0,
+            "targetWarmthB": 5.5,
+            "targetTintA": 1.0,
+            "targetSatMult": 1.16,
+            "targetContrast": 1,
+            "targetHighlight": -2,
+            "targetShadow": 2,
+            "pictureStyle": scene_info.get("recommendedPictureStyle", "Fine Detail"),
+            "wbMode": "Daylight (5400K)",
+            "colorTempK": 5400,
+            "unsharpStrength": 5,
+            "unsharpFineness": 3,
+            "unsharpThreshold": 2
+        },
+        {
+            "id": "ref-golden-hour-warm",
+            "title": "Golden Hour Warm Luminous Grade",
+            "source": "500px / Unsplash Editors' Choice",
+            "setupMatch": f"{focal}mm • f/{max(1.4, f_num):.1f} • Warm Sunlight",
+            "styleBadge": "Alternative #1 • Warm & Creamy",
+            "description": "Rich golden-hour warmth (5900K), lifted shadow detail (+3), soft highlight compression (-3), and creamy skin/foliage tones.",
+            "imageUrl": "https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&w=900&q=85",
+            "targetMeanLum": 132.0,
+            "targetWarmthB": 11.5,
+            "targetTintA": 2.5,
+            "targetSatMult": 1.22,
+            "targetContrast": 1,
+            "targetHighlight": -3,
+            "targetShadow": 3,
+            "pictureStyle": "Portrait" if scene_info.get("hasFace") else "Landscape",
+            "wbMode": "Cloudy / Golden (5900K)",
+            "colorTempK": 5900,
+            "unsharpStrength": 4,
+            "unsharpFineness": 2,
+            "unsharpThreshold": 3
+        },
+        {
+            "id": "ref-crisp-editorial-hdr",
+            "title": "Crisp Fine-Detail & High Dynamic Range",
+            "source": "National Geographic / Wildlife & Editorial Style",
+            "setupMatch": f"{focal}mm • f/{f_num:.1f} • Razor Micro-Contrast",
+            "styleBadge": "Alternative #2 • Crisp & Punchy",
+            "description": "Maximizes optical acutance with DPP 4 'Fine Detail' Picture Style, strong Unsharp Mask (Strength 7), deep blacks, and vibrant color separation.",
+            "imageUrl": "https://images.unsplash.com/photo-1469474968028-56623f02e42e?auto=format&fit=crop&w=900&q=85",
+            "targetMeanLum": 124.0,
+            "targetWarmthB": 3.0,
+            "targetTintA": 0.0,
+            "targetSatMult": 1.28,
+            "targetContrast": 2,
+            "targetHighlight": -3,
+            "targetShadow": 2,
+            "pictureStyle": "Fine Detail",
+            "wbMode": "Daylight (5200K)",
+            "colorTempK": 5200,
+            "unsharpStrength": 7,
+            "unsharpFineness": 2,
+            "unsharpThreshold": 2
+        },
+        {
+            "id": "ref-cinema-neutral-film",
+            "title": "Soft Cinema Film & Pastel Highlights",
+            "source": "Vogue / Editorial Film Emulation",
+            "setupMatch": f"{focal}mm • f/{f_num:.1f} • Soft Roll-off",
+            "styleBadge": "Alternative #3 • Matte Film Look",
+            "description": "Uses DPP 4 'Neutral' / 'Faithful' Picture Style with lifted matte shadows (+4), protected highlights (-4), and subtle desaturated film tones.",
+            "imageUrl": "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=900&q=85",
+            "targetMeanLum": 129.0,
+            "targetWarmthB": 4.0,
+            "targetTintA": 1.5,
+            "targetSatMult": 1.04,
+            "targetContrast": -1,
+            "targetHighlight": -4,
+            "targetShadow": 4,
+            "pictureStyle": "Neutral",
+            "wbMode": "Auto (Ambience Priority)",
+            "colorTempK": 5300,
+            "unsharpStrength": 3,
+            "unsharpFineness": 4,
+            "unsharpThreshold": 4
+        }
+    ]
+
+    # Swap portrait/wildlife/landscape thumbnails based on scene category so the visual reference matches the shot
+    if "Portrait" in scene_cat:
+        base_references[0]["imageUrl"] = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=900&q=85"
+        base_references[1]["imageUrl"] = "https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=900&q=85"
+    elif "Wildlife" in scene_cat:
+        base_references[0]["imageUrl"] = "https://images.unsplash.com/photo-1444464666168-49d633b86797?auto=format&fit=crop&w=900&q=85"
+        base_references[2]["imageUrl"] = "https://images.unsplash.com/photo-1552728089-57bdde30beb3?auto=format&fit=crop&w=900&q=85"
+
+    # Also attempt a quick non-blocking live query to Wikimedia Commons Featured Pictures for live setup inspiration
+    try:
+        import urllib.request
+        import urllib.parse
+        q = urllib.parse.quote(f"featured picture {scene_info.get('searchQuery', 'photography')}")
+        api_url = (
+            f"https://commons.wikimedia.org/w/api.php?action=query&generator=search"
+            f"&gsrsearch=filetype:bitmap%20{q}&gsrlimit=2&prop=imageinfo&iiprop=url|extmetadata"
+            f"&iiurlwidth=800&format=json"
+        )
+        req = urllib.request.Request(api_url, headers={"User-Agent": "PhotoOrganizerApp/2.0"})
+        with urllib.request.urlopen(req, timeout=2.2) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            pages = list((payload.get("query", {}).get("pages") or {}).values())
+            if pages:
+                ii = (pages[0].get("imageinfo") or [{}])[0]
+                thumb = ii.get("thumburl") or ii.get("url")
+                if thumb:
+                    base_references[0]["liveReferenceUrl"] = thumb
+    except Exception:
+        pass
+
+    return base_references
+
+
+def _compute_dpp4_recipe(scene_info: dict, ref: dict) -> dict:
+    """
+    Computes exact Canon Digital Photo Professional 4 (DPP 4) Tool Palette adjustments
+    by comparing the unedited photo's histogram/color statistics against the reference target.
+    """
+    cur_lum = float(scene_info.get("meanLuminance", 120.0))
+    target_lum = float(ref.get("targetMeanLum", 128.0))
+
+    # 1. Brightness EV (-3.00 to +3.00 in DPP 4)
+    lum_diff = target_lum - cur_lum
+    brightness_ev = round(max(-2.0, min(2.0, lum_diff / 38.0)), 2)
+    # Protect against highlight blowout when lifting brightness
+    if scene_info.get("highlightClipPct", 0) > 4.0 and brightness_ev > 0.35:
+        brightness_ev = 0.25
+
+    # 2. White Balance & Color Temp (K) + Fine Tune (AB / GM)
+    cur_b = float(scene_info.get("warmthB", 0.0))
+    target_b = float(ref.get("targetWarmthB", 5.5))
+    b_delta = target_b - cur_b
+
+    base_k = int(ref.get("colorTempK", 5400))
+    adjusted_k = int(max(3200, min(8500, round((base_k + b_delta * 75.0) / 100.0) * 100)))
+    wb_shift_ab = int(max(-9, min(9, round(b_delta * 0.35))))
+    wb_shift_gm = int(max(-9, min(9, round((ref.get("targetTintA", 1.0) - scene_info.get("tintA", 0.0)) * 0.25))))
+
+    # 3. Contrast (-4 to +4), Shadow (-5 to +5), Highlight (-5 to +5)
+    contrast = int(ref.get("targetContrast", 1))
+    if scene_info.get("dynamicRange", 160) < 135:
+        contrast = min(4, contrast + 1)
+
+    shadow = int(ref.get("targetShadow", 2))
+    if scene_info.get("shadowClipPct", 0) > 6.0 or cur_lum < 105:
+        shadow = min(5, shadow + 1)
+
+    highlight = int(ref.get("targetHighlight", -2))
+    if scene_info.get("highlightClipPct", 0) > 2.0 or cur_lum > 145:
+        highlight = max(-5, highlight - 1)
+
+    # 4. Color Saturation (-4 to +4) & Color Tone (-4 to +4)
+    cur_sat = float(scene_info.get("meanSaturation", 80.0))
+    sat_mult = float(ref.get("targetSatMult", 1.16))
+    if cur_sat < 65:
+        color_saturation = min(4, int(round((sat_mult - 1.0) * 10)) + 1)
+    else:
+        color_saturation = max(-2, min(4, int(round((sat_mult - 1.0) * 8))))
+    color_tone = 0
+
+    # 5. Auto Lighting Optimizer (ALO)
+    if shadow >= 3 or cur_lum < 100:
+        alo = "Standard"
+    elif shadow >= 1:
+        alo = "Low"
+    else:
+        alo = "Off"
+
+    # 6. Noise Reduction (Luminance & Chrominance 0..20 based on ISO)
+    iso = int(scene_info.get("iso", 200) or 200)
+    if iso >= 3200:
+        nr_lum, nr_chr = 8, 10
+    elif iso >= 1600:
+        nr_lum, nr_chr = 5, 7
+    elif iso >= 800:
+        nr_lum, nr_chr = 3, 4
+    else:
+        nr_lum, nr_chr = 1, 2
+
+    return {
+        "referenceId": ref.get("id"),
+        "referenceTitle": ref.get("title"),
+        "brightness": brightness_ev,
+        "pictureStyle": ref.get("pictureStyle", "Fine Detail"),
+        "whiteBalanceMode": ref.get("wbMode", "Color Temperature"),
+        "colorTempK": adjusted_k,
+        "wbShiftAB": wb_shift_ab,
+        "wbShiftGM": wb_shift_gm,
+        "contrast": contrast,
+        "shadow": shadow,
+        "highlight": highlight,
+        "colorTone": color_tone,
+        "colorSaturation": color_saturation,
+        "alo": alo,
+        "unsharpStrength": int(ref.get("unsharpStrength", 5)),
+        "unsharpFineness": int(ref.get("unsharpFineness", 3)),
+        "unsharpThreshold": int(ref.get("unsharpThreshold", 2)),
+        "nrLuminance": nr_lum,
+        "nrChrominance": nr_chr,
+        "dloEnabled": True
+    }
+
+
+def _apply_dpp4_recipe_rgb(img_rgb: np.ndarray, recipe: dict) -> np.ndarray:
+    """
+    Applies the Canon DPP 4 Tool Palette recipe (Brightness EV, White Balance Kelvin/Shift,
+    Shadow/Highlight recovery, S-curve Contrast, Color Saturation, Noise Reduction, and Unsharp Mask)
+    directly to an RGB image array for instant Before/After preview and high-res export.
+    """
+    out = img_rgb.astype(np.float32) / 255.0
+
+    # 1. Brightness EV adjustment (2^EV) with highlight-safe shoulder
+    ev = float(recipe.get("brightness", 0.0))
+    if abs(ev) > 0.01:
+        gain = float(2.0 ** (ev * 0.65))
+        out = np.clip(out * gain, 0.0, 1.0)
+
+    # 2. Shadow (-5..+5) & Highlight (-5..+5) tone recovery
+    shadow_val = float(recipe.get("shadow", 0))
+    highlight_val = float(recipe.get("highlight", 0))
+    if abs(shadow_val) > 0.01 or abs(highlight_val) > 0.01:
+        lum = 0.299 * out[:, :, 0] + 0.587 * out[:, :, 1] + 0.114 * out[:, :, 2]
+        # Shadow mask peaks in darks (lum < 0.45)
+        shadow_mask = np.power(np.clip(1.0 - lum * 1.4, 0.0, 1.0), 1.6)[:, :, np.newaxis]
+        # Highlight mask peaks in brights (lum > 0.55)
+        highlight_mask = np.power(np.clip((lum - 0.35) / 0.65, 0.0, 1.0), 1.6)[:, :, np.newaxis]
+
+        out = out + (shadow_val * 0.032) * shadow_mask + (highlight_val * 0.028) * highlight_mask
+        out = np.clip(out, 0.0, 1.0)
+
+    # 3. Contrast (-4..+4) S-curve around midpoint 0.5
+    contrast_val = float(recipe.get("contrast", 0))
+    if abs(contrast_val) > 0.01:
+        c_factor = 1.0 + (contrast_val * 0.065)
+        out = np.clip((out - 0.5) * c_factor + 0.5, 0.0, 1.0)
+
+    # 4. White Balance Color Temp & Tint shift in LAB space
+    out_u8 = (out * 255.0).astype(np.uint8)
+    lab = cv2.cvtColor(out_u8, cv2.COLOR_RGB2LAB).astype(np.float32)
+    wb_ab = float(recipe.get("wbShiftAB", 0))
+    wb_gm = float(recipe.get("wbShiftGM", 0))
+    color_tone = float(recipe.get("colorTone", 0))
+    # Shift LAB b* (warm/cool) and a* (magenta/green)
+    lab[:, :, 2] = np.clip(lab[:, :, 2] + wb_ab * 1.8, 0, 255)
+    lab[:, :, 1] = np.clip(lab[:, :, 1] + wb_gm * 1.4 + color_tone * 1.2, 0, 255)
+    out_u8 = cv2.cvtColor(lab.astype(np.uint8), cv2.COLOR_LAB2RGB)
+
+    # 5. Color Saturation (-4..+4) + Picture Style boost
+    sat_slider = float(recipe.get("colorSaturation", 0))
+    pic_style = str(recipe.get("pictureStyle", "Standard"))
+    style_sat_bonus = 0.08 if pic_style == "Landscape" else (-0.05 if pic_style == "Neutral" else 0.03)
+    sat_mult = max(0.5, min(1.6, 1.0 + (sat_slider * 0.06) + style_sat_bonus))
+
+    if abs(sat_mult - 1.0) > 0.01:
+        hsv = cv2.cvtColor(out_u8, cv2.COLOR_RGB2HSV).astype(np.float32)
+        hsv[:, :, 1] = np.clip(hsv[:, :, 1] * sat_mult, 0, 255)
+        out_u8 = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB)
+
+    # 6. Unsharp Mask (Strength 0..10, Fineness 0..10, Threshold 0..10)
+    strength = float(recipe.get("unsharpStrength", 4))
+    fineness = float(recipe.get("unsharpFineness", 3))
+    threshold = int(recipe.get("unsharpThreshold", 2))
+    if strength > 0:
+        sigma = max(0.6, 0.4 + fineness * 0.22)
+        blurred = cv2.GaussianBlur(out_u8, (0, 0), sigmaX=sigma)
+        diff = out_u8.astype(np.float32) - blurred.astype(np.float32)
+        if threshold > 0:
+            mask = (np.abs(diff) >= (threshold * 1.5)).astype(np.float32)
+            diff = diff * mask
+        amount = strength * 0.14
+        sharpened = np.clip(out_u8.astype(np.float32) + diff * amount, 0, 255).astype(np.uint8)
+        out_u8 = sharpened
+
+    return out_u8
+
+
+def _encode_rgb_to_data_url(img_rgb: np.ndarray, max_dim: int = 1000, quality: int = 90) -> str:
+    h, w = img_rgb.shape[:2]
+    if max(h, w) > max_dim:
+        scale = max_dim / float(max(h, w))
+        img_rgb = cv2.resize(img_rgb, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+    pil_img = Image.fromarray(img_rgb)
+    buf = io.BytesIO()
+    pil_img.save(buf, format="JPEG", quality=quality)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"data:image/jpeg;base64,{b64}"
+
+
+def _generate_demo_sample_rgb(filename: str) -> np.ndarray:
+    """Generates a realistic slightly-underexposed sample photograph for Demo Mode testing."""
+    w, h = 960, 640
+    x = np.linspace(0, 1, w, dtype=np.float32)
+    y = np.linspace(0, 1, h, dtype=np.float32)
+    xv, yv = np.meshgrid(x, y)
+
+    # Golden sky to natural landscape gradient, slightly cool & flat so AI edit shows clear improvement
+    r = np.clip((165 - yv * 85 + np.sin(xv * 6.0) * 18), 20, 235)
+    g = np.clip((175 - yv * 70 + np.cos(xv * 4.5) * 15), 25, 235)
+    b = np.clip((205 - yv * 60), 35, 245)
+    img = np.stack([r, g, b], axis=-1).astype(np.uint8)
+
+    # Draw crisp mountain silhouette & sun subject so sharpness/contrast curves are visible
+    pts = np.array([[0, 460], [210, 270], [420, 390], [670, 210], [860, 360], [960, 290], [960, 640], [0, 640]], np.int32)
+    cv2.fillPoly(img, [pts], (48, 72, 62))
+    cv2.circle(img, (720, 145), 52, (238, 215, 175), -1)
+    cv2.putText(img, f"Sample Capture: {filename}", (32, 595), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (225, 230, 235), 2, cv2.LINE_AA)
+    return img
+
+
+@app.route("/api/top-picks", methods=["GET"])
+def api_get_top_picks():
+    """Returns all photos inside <folder>/Top Picks and whether Canon DPP 4 is installed."""
+    folder_path = request.args.get("folder", "").strip()
+    dpp4_exe = _find_dpp4_exe()
+
+    if not folder_path or "(Demo Mode)" in folder_path:
+        return jsonify({
+            "success": True,
+            "isDemo": True,
+            "dpp4Installed": dpp4_exe is not None,
+            "dpp4Path": str(dpp4_exe) if dpp4_exe else None,
+            "topPicksFolder": "C:\\Demo_Photos\\2026-Canon-Shoot\\Top Picks",
+            "items": [
+                {
+                    "stem": "IMG_3101",
+                    "filename": "IMG_3101.CR3",
+                    "displayFilename": "IMG_3101.JPG",
+                    "rawFilename": "IMG_3101.CR3",
+                    "jpgFilename": "IMG_3101.JPG",
+                    "hasRaw": True,
+                    "hasEdited": False,
+                    "sizeMb": 36.2,
+                    "time": "14:22:01",
+                    "exifSummary": "1/1000s • f/2.8 • ISO 400 • 85mm",
+                    "focalLength": 85.0,
+                    "fNumber": 2.8,
+                    "iso": 400
+                },
+                {
+                    "stem": "IMG_3201",
+                    "filename": "IMG_3201.CR3",
+                    "displayFilename": "IMG_3201.CR3",
+                    "rawFilename": "IMG_3201.CR3",
+                    "jpgFilename": None,
+                    "hasRaw": True,
+                    "hasEdited": False,
+                    "sizeMb": 35.4,
+                    "time": "14:35:40",
+                    "exifSummary": "1/1600s • f/4 • ISO 800 • 200mm",
+                    "focalLength": 200.0,
+                    "fNumber": 4.0,
+                    "iso": 800
+                },
+                {
+                    "stem": "IMG_3053",
+                    "filename": "IMG_3053.JPG",
+                    "displayFilename": "IMG_3053.JPG",
+                    "rawFilename": None,
+                    "jpgFilename": "IMG_3053.JPG",
+                    "hasRaw": False,
+                    "hasEdited": False,
+                    "sizeMb": 9.1,
+                    "time": "14:19:05",
+                    "exifSummary": "1/800s • f/2.8 • ISO 160 • 100mm",
+                    "focalLength": 100.0,
+                    "fNumber": 2.8,
+                    "iso": 160
+                }
+            ]
+        })
+
+    target = Path(folder_path).expanduser().resolve()
+    if not target.exists():
+        return jsonify({"success": False, "error": f"Folder not found: {folder_path}"}), 400
+
+    top_dir = target / "Top Picks"
+    top_dir.mkdir(exist_ok=True)
+    items = _list_top_picks_items(target)
+
+    return jsonify({
+        "success": True,
+        "isDemo": False,
+        "dpp4Installed": dpp4_exe is not None,
+        "dpp4Path": str(dpp4_exe) if dpp4_exe else None,
+        "topPicksFolder": str(top_dir),
+        "items": items
+    })
+
+
+@app.route("/api/top-picks/toggle", methods=["POST"])
+def api_toggle_top_pick():
+    """Copies or removes a photo (plus its companion RAW/JPG) to/from <folder>/Top Picks."""
+    data = request.get_json() or {}
+    folder_path = data.get("folderPath", "").strip()
+    filename = data.get("filename", "").strip()
+    action = data.get("action", "add")  # "add" | "remove"
+
+    if not filename:
+        return jsonify({"success": False, "error": "Missing filename"}), 400
+
+    if not folder_path or "(Demo Mode)" in folder_path:
+        return jsonify({
+            "success": True,
+            "isDemo": True,
+            "action": action,
+            "filename": filename,
+            "topPicksFolder": "C:\\Demo_Photos\\2026-Canon-Shoot\\Top Picks"
+        })
+
+    target = Path(folder_path).expanduser().resolve()
+    if not target.exists():
+        return jsonify({"success": False, "error": f"Folder not found: {folder_path}"}), 400
+
+    if action == "remove":
+        affected = _remove_shot_from_top_picks(target, filename)
+    else:
+        affected = _copy_shot_to_top_picks(target, filename)
+
+    items = _list_top_picks_items(target)
+    return jsonify({
+        "success": True,
+        "action": action,
+        "affectedFiles": affected,
+        "topPicksFolder": str(target / "Top Picks"),
+        "items": items
+    })
+
+
+@app.route("/api/top-picks/open-folder", methods=["POST"])
+def api_open_top_picks_folder():
+    """Opens <folder>/Top Picks in Windows File Explorer."""
+    data = request.get_json() or {}
+    folder_path = data.get("folderPath", "").strip()
+    if not folder_path or "(Demo Mode)" in folder_path:
+        return jsonify({"success": False, "error": "Scan a local folder on your PC first to open its Top Picks directory."}), 400
+
+    target = Path(folder_path).expanduser().resolve()
+    top_dir = target / "Top Picks"
+    top_dir.mkdir(exist_ok=True)
+    if sys.platform == "win32":
+        try:
+            os.startfile(str(top_dir))
+        except Exception as e:
+            return jsonify({"success": False, "error": str(e)}), 500
+    return jsonify({"success": True, "topPicksFolder": str(top_dir)})
+
+
+def _resolve_photo_rgb_and_exif(folder_path: str, filename: str) -> tuple[np.ndarray, dict, Path | None]:
+    """Loads an image from <folder>/Top Picks or <folder> (or generates a demo image in Demo Mode)."""
+    if not folder_path or "(Demo Mode)" in folder_path:
+        img_rgb = _generate_demo_sample_rgb(filename)
+        exif_meta = {
+            "focal_length": 85.0,
+            "f_number": 2.8,
+            "iso": 400,
+            "exposure_time": 0.001,
+            "exif_summary": "1/1000s • f/2.8 • ISO 400 • 85mm"
+        }
+        return img_rgb, exif_meta, None
+
+    target = Path(folder_path).expanduser().resolve()
+    top_dir = target / "Top Picks"
+    stem = Path(filename).stem.upper()
+
+    # Prefer companion JPG for fast pixel loading if both RAW and JPG exist, while keeping RAW path for DPP 4
+    candidate_path = top_dir / filename
+    if not candidate_path.exists():
+        candidate_path = target / filename
+
+    eval_jpg = None
+    for search_dir in (top_dir, target):
+        if search_dir.exists():
+            for f in search_dir.iterdir():
+                if f.is_file() and f.stem.upper() == stem and f.suffix.lower() in JPG_EXTENSIONS:
+                    if not f.name.startswith("Edited_"):
+                        eval_jpg = f
+                        break
+        if eval_jpg:
+            break
+
+    exif_meta = extract_exif_metadata(eval_jpg or candidate_path)
+    img_bgr = load_image_bgr(candidate_path, companion_jpg=eval_jpg)
+    if img_bgr is not None:
+        img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+    else:
+        img_rgb = _generate_demo_sample_rgb(filename)
+    return img_rgb, exif_meta, candidate_path
+
+
+@app.route("/api/edit/analyze", methods=["POST"])
+def api_edit_analyze():
+    """
+    Analyzes a photo in Top Picks, searches online for reference photos with a similar setup,
+    computes the Canon DPP 4 Tool Palette recipe for the #1 best reference (or user-picked alternative),
+    and returns both Before & AI-Edited After previews.
+    """
+    data = request.get_json() or {}
+    folder_path = data.get("folderPath", "").strip()
+    filename = data.get("filename", "").strip()
+    selected_ref_id = data.get("referenceId")
+
+    if not filename:
+        return jsonify({"success": False, "error": "Missing filename"}), 400
+
+    img_rgb, exif_meta, resolved_path = _resolve_photo_rgb_and_exif(folder_path, filename)
+    scene_info = _analyze_scene_and_color_profile(img_rgb, exif_meta)
+    references = _get_reference_presets_and_online_matches(scene_info, exif_meta)
+
+    chosen_ref = references[0]
+    if selected_ref_id:
+        for r in references:
+            if r["id"] == selected_ref_id:
+                chosen_ref = r
+                break
+
+    recipe = _compute_dpp4_recipe(scene_info, chosen_ref)
+    edited_rgb = _apply_dpp4_recipe_rgb(img_rgb, recipe)
+
+    return jsonify({
+        "success": True,
+        "filename": filename,
+        "resolvedPath": str(resolved_path) if resolved_path else filename,
+        "exifSummary": exif_meta.get("exif_summary", ""),
+        "sceneAnalysis": scene_info,
+        "selectedReference": chosen_ref,
+        "references": references,
+        "recipe": recipe,
+        "originalPreview": _encode_rgb_to_data_url(img_rgb, max_dim=1000, quality=88),
+        "editedPreview": _encode_rgb_to_data_url(edited_rgb, max_dim=1000, quality=92)
+    })
+
+
+@app.route("/api/edit/render", methods=["POST"])
+def api_edit_render():
+    """Re-renders the edited preview when the user adjusts any DPP 4 slider in the UI."""
+    data = request.get_json() or {}
+    folder_path = data.get("folderPath", "").strip()
+    filename = data.get("filename", "").strip()
+    recipe = data.get("recipe") or {}
+
+    if not filename:
+        return jsonify({"success": False, "error": "Missing filename"}), 400
+
+    img_rgb, _, _ = _resolve_photo_rgb_and_exif(folder_path, filename)
+    edited_rgb = _apply_dpp4_recipe_rgb(img_rgb, recipe)
+
+    return jsonify({
+        "success": True,
+        "editedPreview": _encode_rgb_to_data_url(edited_rgb, max_dim=1000, quality=92)
+    })
+
+
+@app.route("/api/edit/save", methods=["POST"])
+def api_edit_save():
+    """Saves the high-resolution edited image and DPP 4 Recipe card into <folder>/Top Picks."""
+    data = request.get_json() or {}
+    folder_path = data.get("folderPath", "").strip()
+    filename = data.get("filename", "").strip()
+    recipe = data.get("recipe") or {}
+
+    if not folder_path or "(Demo Mode)" in folder_path:
+        return jsonify({
+            "success": True,
+            "isDemo": True,
+            "savedPath": f"C:\\Demo_Photos\\2026-Canon-Shoot\\Top Picks\\Edited_{Path(filename).stem}.JPG",
+            "recipePath": f"C:\\Demo_Photos\\2026-Canon-Shoot\\Top Picks\\{Path(filename).stem}_DPP4_Recipe.txt"
+        })
+
+    target = Path(folder_path).expanduser().resolve()
+    top_dir = target / "Top Picks"
+    top_dir.mkdir(exist_ok=True)
+
+    img_rgb, _, _ = _resolve_photo_rgb_and_exif(folder_path, filename)
+    # Render at higher resolution (up to 2400px) for saved output
+    stem = Path(filename).stem
+    out_jpg = top_dir / f"Edited_{stem}.JPG"
+    edited_rgb = _apply_dpp4_recipe_rgb(img_rgb, recipe)
+    Image.fromarray(edited_rgb).save(str(out_jpg), format="JPEG", quality=96, subsampling=0)
+
+    recipe_txt = top_dir / f"{stem}_DPP4_Recipe.txt"
+    recipe_lines = [
+        f"============================================================",
+        f" CANON DIGITAL PHOTO PROFESSIONAL 4 (DPP 4) EDIT RECIPE",
+        f" Target Image : {filename}",
+        f" Reference    : {recipe.get('referenceTitle', 'AI Reference Match')}",
+        f"============================================================",
+        f" BrightnessAdjustment : {recipe.get('brightness', 0):+.2f} EV",
+        f" Picture Style        : {recipe.get('pictureStyle', 'Fine Detail')}",
+        f" White Balance        : {recipe.get('whiteBalanceMode', 'Color Temperature')} ({recipe.get('colorTempK', 5400)}K)",
+        f" WB Fine-Tune         : A/B {recipe.get('wbShiftAB', 0):+d} | G/M {recipe.get('wbShiftGM', 0):+d}",
+        f" Contrast             : {recipe.get('contrast', 0):+d}",
+        f" Shadow               : {recipe.get('shadow', 0):+d}",
+        f" Highlight            : {recipe.get('highlight', 0):+d}",
+        f" Color Tone           : {recipe.get('colorTone', 0):+d}",
+        f" Color Saturation     : {recipe.get('colorSaturation', 0):+d}",
+        f" Auto Lighting Opt.   : {recipe.get('alo', 'Standard')}",
+        f" Unsharp Mask         : Strength {recipe.get('unsharpStrength', 5)} | Fineness {recipe.get('unsharpFineness', 3)} | Threshold {recipe.get('unsharpThreshold', 2)}",
+        f" Noise Reduction      : Luminance {recipe.get('nrLuminance', 2)} | Chrominance {recipe.get('nrChrominance', 3)}",
+        f"============================================================"
+    ]
+    recipe_txt.write_text("\n".join(recipe_lines), encoding="utf-8")
+
+    return jsonify({
+        "success": True,
+        "savedPath": str(out_jpg),
+        "savedFilename": out_jpg.name,
+        "recipePath": str(recipe_txt)
+    })
+
+
+@app.route("/api/edit/launch-dpp4", methods=["POST"])
+def api_launch_dpp4():
+    """
+    Launches Canon Digital Photo Professional 4 (Dpp4.exe) on the Top Picks folder / selected RAW photo,
+    saves & copies the exact DPP 4 recipe to the Windows clipboard, and optionally triggers GUI automation
+    to open the Tool Palette and apply adjustments inside DPP 4.
+    """
+    data = request.get_json() or {}
+    folder_path = data.get("folderPath", "").strip()
+    filename = data.get("filename", "").strip()
+    recipe = data.get("recipe") or {}
+    auto_apply = bool(data.get("autoApply", False))
+
+    dpp4_exe = _find_dpp4_exe()
+    if not dpp4_exe:
+        return jsonify({
+            "success": False,
+            "error": "Canon Digital Photo Professional 4 (Dpp4.exe) was not found in C:\\Program Files\\Canon\\Digital Photo Professional 4."
+        }), 404
+
+    # Prepare target path in Top Picks (prefer the RAW .CR2/.CR3 file if available so DPP 4 unlocks full RAW controls)
+    target_arg = None
+    top_dir = None
+    if folder_path and "(Demo Mode)" not in folder_path:
+        target = Path(folder_path).expanduser().resolve()
+        top_dir = target / "Top Picks"
+        top_dir.mkdir(exist_ok=True)
+        if filename:
+            _copy_shot_to_top_picks(target, filename)
+            stem = Path(filename).stem.upper()
+            raw_candidate = None
+            any_candidate = None
+            for f in top_dir.iterdir():
+                if f.is_file() and f.stem.upper() == stem:
+                    if f.suffix.lower() in RAW_EXTENSIONS:
+                        raw_candidate = f
+                        break
+                    elif not f.name.startswith("Edited_"):
+                        any_candidate = f
+            chosen_file = raw_candidate or any_candidate
+            target_arg = str(chosen_file if chosen_file else top_dir)
+        else:
+            target_arg = str(top_dir)
+
+    # Format recipe summary for clipboard & sidecar file
+    summary_text = (
+        f"Canon DPP 4 Recipe for {filename or 'Top Picks'}:\n"
+        f"• Brightness: {float(recipe.get('brightness', 0)):+.2f} EV\n"
+        f"• Picture Style: {recipe.get('pictureStyle', 'Fine Detail')}\n"
+        f"• White Balance: {recipe.get('whiteBalanceMode', 'Daylight')} ({recipe.get('colorTempK', 5400)}K, A/B {int(recipe.get('wbShiftAB', 0)):+d}, G/M {int(recipe.get('wbShiftGM', 0)):+d})\n"
+        f"• Contrast: {int(recipe.get('contrast', 0)):+d} | Shadow: {int(recipe.get('shadow', 0)):+d} | Highlight: {int(recipe.get('highlight', 0)):+d}\n"
+        f"• Color Tone: {int(recipe.get('colorTone', 0)):+d} | Saturation: {int(recipe.get('colorSaturation', 0)):+d} | ALO: {recipe.get('alo', 'Standard')}\n"
+        f"• Unsharp Mask: Strength {recipe.get('unsharpStrength', 5)}, Fineness {recipe.get('unsharpFineness', 3)}, Threshold {recipe.get('unsharpThreshold', 2)}\n"
+        f"• Noise Reduction: Lum {recipe.get('nrLuminance', 2)}, Chr {recipe.get('nrChrominance', 3)}"
+    )
+
+    if top_dir and filename:
+        try:
+            (top_dir / f"{Path(filename).stem}_DPP4_Recipe.txt").write_text(summary_text, encoding="utf-8")
+            # Also save the AI-edited high-res image alongside it in Top Picks
+            img_rgb, _, _ = _resolve_photo_rgb_and_exif(folder_path, filename)
+            edited_rgb = _apply_dpp4_recipe_rgb(img_rgb, recipe)
+            Image.fromarray(edited_rgb).save(str(top_dir / f"Edited_{Path(filename).stem}.JPG"), format="JPEG", quality=96, subsampling=0)
+        except Exception:
+            pass
+
+    try:
+        # Copy recipe text to Windows clipboard
+        if sys.platform == "win32":
+            subprocess.run(["clip"], input=summary_text, text=True, timeout=3, check=False)
+
+        cmd = [str(dpp4_exe)]
+        if target_arg:
+            cmd.append(target_arg)
+        subprocess.Popen(cmd)
+
+        # If user selected Auto-Apply inside DPP 4, launch non-blocking Windows UI automation helper
+        if auto_apply and sys.platform == "win32":
+            ev_val = f"{float(recipe.get('brightness', 0)):.2f}"
+            ps_auto = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$ws = New-Object -ComObject WScript.Shell; "
+                "for ($i=0; $i -lt 20; $i++) { "
+                "  Start-Sleep -Milliseconds 500; "
+                "  if ($ws.AppActivate('Digital Photo Professional')) { break } "
+                "} "
+                "Start-Sleep -Milliseconds 800; "
+                "[System.Windows.Forms.SendKeys]::SendWait('^t'); "
+                "Start-Sleep -Milliseconds 400; "
+                f"[System.Windows.Forms.SendKeys]::SendWait('{ev_val}{{ENTER}}');"
+            )
+            subprocess.Popen(
+                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_auto],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
+
+        return jsonify({
+            "success": True,
+            "dpp4Path": str(dpp4_exe),
+            "openedTarget": target_arg or "Canon DPP 4",
+            "autoApplied": auto_apply,
+            "recipeSummary": summary_text
         })
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500

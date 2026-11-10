@@ -9,7 +9,7 @@ on:
 
 jobs:
   verify:
-    name: Verify Backend & Routes
+    name: Verify Backend, Focus Engine & DPP 4 Studio
     runs-on: ubuntu-latest
 
     steps:
@@ -32,7 +32,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Compile & smoke-test Flask application
+      - name: Compile & smoke-test Flask application & DPP 4 Edit Studio
         run: |
           python -m py_compile app.py
           python -c "
@@ -42,5 +42,9 @@ jobs:
           assert res.status_code == 200, f'Expected 200 on /, got {res.status_code}'
           res_cloud = client.get('/api/check-google-auth')
           assert res_cloud.status_code == 200, f'Expected 200 on /api/check-google-auth, got {res_cloud.status_code}'
-          print('All smoke tests passed successfully!')
+          res_tp = client.get('/api/top-picks')
+          assert res_tp.status_code == 200 and res_tp.get_json()['success'] is True
+          res_an = client.post('/api/edit/analyze', json={'folderPath': '', 'filename': 'IMG_3101.CR3'})
+          assert res_an.status_code == 200 and res_an.get_json()['success'] is True
+          print('All smoke tests and DPP 4 Edit Studio checks passed!')
           "
