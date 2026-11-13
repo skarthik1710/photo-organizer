@@ -20,11 +20,18 @@ import json
 import math
 import shutil
 import struct
+import urllib.parse
+import urllib.request
 import datetime
 import subprocess
 from pathlib import Path
 from collections import defaultdict
 from flask import Flask, render_template, request, jsonify, send_file
+
+try:
+    import dpp4_bridge
+except ImportError:
+    dpp4_bridge = None
 
 # Image & EXIF processing libraries
 try:
@@ -343,10 +350,121 @@ def extract_exif_metadata(file_path: Path) -> dict:
     return meta
 
 
+def _safe_child_path(base_dir: Path, filename: str) -> Path | None:
+    """
+    Validates that `filename` is a plain single filename (no directory traversal or separators)
+    and resolves strictly inside `base_dir`.
+    """
+    if not filename or not isinstance(filename, str):
+        return None
+    clean = filename.strip()
+    if not clean or clean in (".", "..") or "/" in clean or "\\" in clean or Path(clean).name != clean:
+        return None
+    try:
+        base_resolved = base_dir.expanduser().resolve()
+        candidate = (base_resolved / clean).resolve()
+        if candidate.is_relative_to(base_resolved):
+            return candidate
+    except Exception:
+        pass
+    return None
+
+
+def _is_generated_edit_file(path: Path) -> bool:
+    """Returns True for generated edit outputs that shouldn't be treated as source captures."""
+    name = path.name
+    return (
+        name.startswith("Edited_")
+        or name.startswith("DPP4_Edited_")
+        or path.stem.upper().endswith("_DPP4")
+    )
+
+
+def _apply_exif_orientation_bgr(img_bgr: "np.ndarray", orientation: int) -> "np.ndarray":
+    """Applies EXIF Orientation tag (1-8) to an OpenCV BGR array."""
+    if img_bgr is None or orientation == 1:
+        return img_bgr
+    if orientation == 2:
+        return cv2.flip(img_bgr, 1)
+    if orientation == 3:
+        return cv2.rotate(img_bgr, cv2.ROTATE_180)
+    if orientation == 4:
+        return cv2.flip(img_bgr, 0)
+    if orientation == 5:
+        return cv2.transpose(img_bgr)
+    if orientation == 6:
+        return cv2.rotate(img_bgr, cv2.ROTATE_90_CLOCKWISE)
+    if orientation == 7:
+        return cv2.flip(cv2.transpose(img_bgr), -1)
+    if orientation == 8:
+        return cv2.rotate(img_bgr, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    return img_bgr
+
+
+def _read_exif_orientation_from_bytes(jpeg_bytes: bytes) -> int:
+    if not PIL_AVAILABLE or not jpeg_bytes:
+        return 1
+    try:
+        with Image.open(io.BytesIO(jpeg_bytes)) as im:
+            return int(im.getexif().get(0x0112, 1) or 1)
+    except Exception:
+        return 1
+
+
+def _read_exif_orientation_from_file(file_path: Path, companion_jpg: Path | None = None) -> int:
+    if not PIL_AVAILABLE:
+        return 1
+    for p in ([file_path] if file_path.suffix.lower() not in RAW_EXTENSIONS else []) + ([companion_jpg] if companion_jpg else []) + [file_path]:
+        if p and p.exists():
+            try:
+                with Image.open(p) as im:
+                    ori = int(im.getexif().get(0x0112, 1) or 1)
+                    if ori in range(1, 9):
+                        return ori
+            except Exception:
+                continue
+    return 1
+
+
+def _extract_upright_exif_bytes(file_path: Path | None, companion_jpg: Path | None = None) -> bytes | None:
+    """
+    Extracts EXIF bytes from companion/source JPEG (or RAW embedded JPEG) and resets
+    Orientation (0x0112) to 1 so already-transposed exports display upright cleanly.
+    """
+    if not PIL_AVAILABLE:
+        return None
+    candidates = []
+    if companion_jpg and companion_jpg.exists():
+        candidates.append(companion_jpg)
+    if file_path and file_path.exists():
+        candidates.append(file_path)
+
+    for cand in candidates:
+        try:
+            with Image.open(cand) as im:
+                exif = im.getexif()
+                if exif:
+                    exif[0x0112] = 1
+                    return exif.tobytes()
+        except Exception:
+            if cand.suffix.lower() in RAW_EXTENSIONS:
+                raw_jpeg = extract_embedded_jpeg_from_raw(cand)
+                if raw_jpeg:
+                    try:
+                        with Image.open(io.BytesIO(raw_jpeg)) as im2:
+                            exif = im2.getexif()
+                            if exif:
+                                exif[0x0112] = 1
+                                return exif.tobytes()
+                    except Exception:
+                        pass
+    return None
+
+
 def load_image_bgr(file_path: Path, companion_jpg: Path | None = None) -> "np.ndarray | None":
     """
-    Loads an image as a BGR numpy array reliably on Windows (supporting Unicode paths,
-    RAW files via embedded preview or rawpy, and companion JPG fallback).
+    Loads an image as an EXIF-upright BGR numpy array reliably on Windows (supporting
+    Unicode paths, RAW files via embedded preview or rawpy, and companion JPG fallback).
     """
     if not CV_AVAILABLE:
         return None
@@ -359,9 +477,12 @@ def load_image_bgr(file_path: Path, companion_jpg: Path | None = None) -> "np.nd
         if jpeg_bytes:
             try:
                 arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
-                img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                img = cv2.imdecode(arr, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
                 if img is not None and img.size > 0:
-                    return img
+                    ori = _read_exif_orientation_from_bytes(jpeg_bytes)
+                    if ori == 1:
+                        ori = _read_exif_orientation_from_file(file_path, companion_jpg)
+                    return _apply_exif_orientation_bgr(img, ori)
             except Exception:
                 pass
 
@@ -373,9 +494,10 @@ def load_image_bgr(file_path: Path, companion_jpg: Path | None = None) -> "np.nd
                         thumb = raw.extract_thumb()
                         if thumb.format == rawpy.ThumbFormat.JPEG:
                             arr = np.frombuffer(thumb.data, dtype=np.uint8)
-                            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                            img = cv2.imdecode(arr, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
                             if img is not None:
-                                return img
+                                ori = _read_exif_orientation_from_bytes(thumb.data)
+                                return _apply_exif_orientation_bgr(img, ori)
                     except Exception:
                         pass
                     rgb = raw.postprocess(use_camera_wb=True, half_size=True)
@@ -390,9 +512,12 @@ def load_image_bgr(file_path: Path, companion_jpg: Path | None = None) -> "np.nd
     # 2. Standard image read via np.fromfile + cv2.imdecode (handles Windows non-ASCII paths properly)
     try:
         raw_bytes = np.fromfile(str(file_path), dtype=np.uint8)
-        img = cv2.imdecode(raw_bytes, cv2.IMREAD_COLOR)
+        img = cv2.imdecode(raw_bytes, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
         if img is not None and img.size > 0:
-            return img
+            ori = _read_exif_orientation_from_bytes(raw_bytes.tobytes())
+            if ori == 1:
+                ori = _read_exif_orientation_from_file(file_path, companion_jpg)
+            return _apply_exif_orientation_bgr(img, ori)
     except Exception:
         pass
 
@@ -813,24 +938,34 @@ def serve_thumbnail():
     """
     folder_path = request.args.get("folder", "").strip()
     filename = request.args.get("file", "").strip()
-    max_size = min(1600, max(120, int(request.args.get("size", 420))))
+    try:
+        raw_size = int(request.args.get("size", 420))
+    except (TypeError, ValueError):
+        raw_size = 420
+    max_size = min(1600, max(64, raw_size))
 
     if not folder_path or not filename:
         return jsonify({"error": "Missing folder or file parameter"}), 400
 
     target_dir = Path(folder_path).expanduser().resolve()
-    file_path = (target_dir / filename).resolve()
+    safe_root = _safe_child_path(target_dir, filename)
+    if safe_root is None:
+        return jsonify({"error": "Invalid filename"}), 400
 
-    # Security check: ensure file_path is inside target_dir
-    if not str(file_path).startswith(str(target_dir)) or not file_path.exists():
-        # Check if it was already moved to Needs_Review or .trash_quarantine
-        for sub in ("Needs_Review", ".trash_quarantine"):
-            alt = (target_dir / sub / filename).resolve()
-            if alt.exists():
-                file_path = alt
-                break
-        else:
-            return jsonify({"error": "File not found"}), 404
+    file_path = None
+    for candidate_dir in (
+        target_dir,
+        target_dir / "Top Picks",
+        target_dir / "Needs_Review",
+        target_dir / ".trash_quarantine",
+    ):
+        cand = _safe_child_path(candidate_dir, filename)
+        if cand is not None and cand.exists() and cand.is_file():
+            file_path = cand
+            break
+
+    if file_path is None:
+        return jsonify({"error": "File not found"}), 404
 
     # Check if companion JPG exists for fast RAW thumbnailing
     companion_jpg = None
@@ -945,6 +1080,15 @@ if path:
     return jsonify({"success": False, "error": "No folder selected or canceled by user."})
 
 
+def _has_sequential_burst_names(stem_a: str, stem_b: str) -> bool:
+    """Returns True when two stems share a prefix and differ by 1..3 trailing frame numbers."""
+    ma = re.match(r"^(.*?)(\d+)$", stem_a or "")
+    mb = re.match(r"^(.*?)(\d+)$", stem_b or "")
+    if not ma or not mb or ma.group(1).lower() != mb.group(1).lower():
+        return False
+    return 1 <= abs(int(ma.group(2)) - int(mb.group(2))) <= 3
+
+
 @app.route("/api/scan", methods=["POST"])
 def scan_directory():
     """
@@ -976,7 +1120,7 @@ def scan_directory():
     all_files = []
 
     for item in sorted(target.iterdir(), key=lambda p: p.name.lower()):
-        if item.is_file() and item.suffix.lower() in SUPPORTED_EXTENSIONS:
+        if item.is_file() and item.suffix.lower() in SUPPORTED_EXTENSIONS and not _is_generated_edit_file(item):
             all_files.append(item)
             ext = item.suffix.lower()
             stem_key = item.stem.upper()
@@ -1081,9 +1225,17 @@ def scan_directory():
         if not current_burst:
             current_burst.append(item)
         else:
-            diff = abs((item["datetime"] - current_burst[-1]["datetime"]).total_seconds())
-            # Only cluster into a burst if at least one file has real EXIF datetime OR filenames are sequential
-            if diff <= burst_window:
+            prev = current_burst[-1]
+            diff = abs((item["datetime"] - prev["datetime"]).total_seconds())
+            both_exif_dt = bool(
+                item["meta"].get("has_exif_datetime") and prev["meta"].get("has_exif_datetime")
+            )
+            seq_fallback = (
+                diff <= min(burst_window, 1.5)
+                and _has_sequential_burst_names(prev["path"].stem, item["path"].stem)
+            )
+            # Only cluster into a burst when backed by real EXIF timestamps or tight sequential naming
+            if (both_exif_dt and diff <= burst_window) or seq_fallback:
                 current_burst.append(item)
             else:
                 if len(current_burst) >= 2:
@@ -1284,8 +1436,11 @@ def execute_sorting():
         if not filename:
             continue
 
-        src = target / filename
-        if not src.exists():
+        src = _safe_child_path(target, filename)
+        if src is None:
+            log_entries.append(f"[SKIPPED INVALID PATH] {filename}")
+            continue
+        if not src.exists() or not src.is_file():
             continue
 
         file_size = src.stat().st_size
@@ -1380,9 +1535,12 @@ def stage_upload_folder():
 
     copied = 0
     for fn in files:
-        src = target / fn
-        if src.exists() and src.is_file():
-            shutil.copy2(str(src), str(stage_dir / fn))
+        src = _safe_child_path(target, fn)
+        if src is None or not src.exists() or not src.is_file():
+            top_cand = _safe_child_path(target / "Top Picks", fn)
+            src = top_cand if (top_cand and top_cand.exists() and top_cand.is_file()) else None
+        if src is not None:
+            shutil.copy2(str(src), str(stage_dir / src.name))
             copied += 1
 
     if sys.platform == "win32":
@@ -1442,8 +1600,8 @@ def upload_google_photos():
         target = Path(folder_path).resolve()
 
         for fn in files:
-            p = target / fn
-            if p.exists():
+            p = _safe_child_path(target, fn)
+            if p is not None and p.exists() and p.is_file():
                 with open(p, "rb") as f_data:
                     up_headers = {
                         "Authorization": f"Bearer {creds.token}",
@@ -1499,18 +1657,29 @@ def _find_dpp4_exe() -> Path | None:
 
 def _copy_shot_to_top_picks(target_dir: Path, filename: str) -> list[str]:
     """
-    Copies a photo into <target_dir>/Top Picks.
-    If a companion RAW (.CR2/.CR3/.NEF/.ARW) or JPG with the same stem exists in target_dir,
-    copies both so Canon DPP 4 has the full RAW negative AND fast previews work.
+    Copies a photo into <target_dir>/Top Picks (searching root, Needs_Review, and .trash_quarantine).
+    If a companion RAW (.CR2/.CR3/.NEF/.ARW) or JPG with the same stem exists, copies both
+    so Canon DPP 4 has the full RAW negative AND fast previews work.
     """
+    if _safe_child_path(target_dir, filename) is None:
+        return []
+
     top_dir = target_dir / "Top Picks"
     top_dir.mkdir(exist_ok=True)
     stem = Path(filename).stem.upper()
     copied = []
+    seen_names = set()
 
-    for item in target_dir.iterdir():
-        if item.is_file() and item.suffix.lower() in SUPPORTED_EXTENSIONS:
+    for search_dir in (target_dir, target_dir / "Needs_Review", target_dir / ".trash_quarantine"):
+        if not search_dir.exists() or not search_dir.is_dir():
+            continue
+        for item in sorted(search_dir.iterdir(), key=lambda p: p.name.lower()):
+            if not item.is_file() or item.suffix.lower() not in SUPPORTED_EXTENSIONS or _is_generated_edit_file(item):
+                continue
             if item.stem.upper() == stem or item.name == filename:
+                if item.name in seen_names:
+                    continue
+                seen_names.add(item.name)
                 dst = top_dir / item.name
                 if not dst.exists():
                     shutil.copy2(str(item), str(dst))
@@ -1519,14 +1688,25 @@ def _copy_shot_to_top_picks(target_dir: Path, filename: str) -> list[str]:
 
 
 def _remove_shot_from_top_picks(target_dir: Path, filename: str) -> list[str]:
-    """Removes a photo (and its companion RAW/JPG with same stem) from <target_dir>/Top Picks."""
+    """Removes a photo (plus its companion RAW/JPG and generated sidecars) from <target_dir>/Top Picks."""
+    if _safe_child_path(target_dir, filename) is None:
+        return []
     top_dir = target_dir / "Top Picks"
     if not top_dir.exists():
         return []
     stem = Path(filename).stem.upper()
     removed = []
+    sidecar_stems = {
+        stem,
+        f"EDITED_{stem}",
+        f"DPP4_EDITED_{stem}",
+        f"{stem}_DPP4",
+        f"{stem}_DPP4_RECIPE",
+    }
     for item in top_dir.iterdir():
-        if item.is_file() and (item.stem.upper() == stem or item.name == filename):
+        if not item.is_file():
+            continue
+        if item.name == filename or item.stem.upper() in sidecar_stems:
             try:
                 item.unlink()
                 removed.append(item.name)
@@ -1543,9 +1723,7 @@ def _list_top_picks_items(target_dir: Path) -> list[dict]:
 
     by_stem = defaultdict(dict)
     for item in sorted(top_dir.iterdir(), key=lambda p: p.name.lower()):
-        if not item.is_file() or item.suffix.lower() not in SUPPORTED_EXTENSIONS:
-            continue
-        if item.name.startswith("Edited_"):
+        if not item.is_file() or item.suffix.lower() not in SUPPORTED_EXTENSIONS or _is_generated_edit_file(item):
             continue
         stem = item.stem.upper()
         ext = item.suffix.lower()
@@ -1569,6 +1747,8 @@ def _list_top_picks_items(target_dir: Path) -> list[dict]:
             exif_m = extract_exif_metadata(raw_p)
 
         edited_file = top_dir / f"Edited_{primary.stem}.JPG"
+        dpp4_edited_file = top_dir / f"DPP4_Edited_{primary.stem}.JPG"
+        dr4_file = top_dir / f"{primary.stem}.dr4"
         results.append({
             "stem": primary.stem,
             "filename": primary.name,
@@ -1578,6 +1758,10 @@ def _list_top_picks_items(target_dir: Path) -> list[dict]:
             "hasRaw": raw_p is not None,
             "hasEdited": edited_file.exists(),
             "editedFilename": edited_file.name if edited_file.exists() else None,
+            "hasDpp4Edited": dpp4_edited_file.exists(),
+            "dpp4EditedFilename": dpp4_edited_file.name if dpp4_edited_file.exists() else None,
+            "hasDr4": dr4_file.exists(),
+            "dr4Filename": dr4_file.name if dr4_file.exists() else None,
             "sizeMb": round(primary.stat().st_size / (1024 * 1024), 2),
             "time": exif_m["datetime"].strftime("%H:%M:%S"),
             "exifSummary": exif_m["exif_summary"],
@@ -1716,10 +1900,39 @@ def _analyze_scene_and_color_profile(img_rgb: np.ndarray, exif_meta: dict) -> di
     }
 
 
+def _analyze_remote_reference_metrics(image_url: str) -> dict | None:
+    """Downloads a small online reference thumbnail and measures its real LAB/HSV tone stats."""
+    if not CV_AVAILABLE or not image_url or not image_url.startswith(("https://", "http://")):
+        return None
+    try:
+        req = urllib.request.Request(image_url, headers={"User-Agent": "PhotoOrganizerApp/2.0"})
+        with urllib.request.urlopen(req, timeout=2.2) as resp:
+            raw = resp.read(2 * 1024 * 1024 + 1)
+        if not raw or len(raw) > 2 * 1024 * 1024:
+            return None
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if bgr is None or bgr.size == 0:
+            return None
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+        hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV).astype(np.float32)
+        return {
+            "meanLum": float(np.mean(gray)),
+            "warmthB": float(np.mean(lab[:, :, 2]) - 128.0),
+            "tintA": float(np.mean(lab[:, :, 1]) - 128.0),
+            "meanSat": float(np.mean(hsv[:, :, 1])),
+            "stdLum": float(np.std(gray)),
+        }
+    except Exception:
+        return None
+
+
 def _get_reference_presets_and_online_matches(scene_info: dict, exif_meta: dict) -> list[dict]:
     """
-    Combines live online photography reference search with curated master grading targets
-    matched to the photo's scene & camera setup.
+    Combines live online photography reference search & pixel analysis with curated master
+    grading targets matched to the photo's scene & camera setup.
     Returns 4 selectable reference looks: #1 is the automatic best match, #2-#4 are alternatives.
     """
     focal = int(scene_info.get("focalLength") or 50)
@@ -1733,7 +1946,7 @@ def _get_reference_presets_and_online_matches(scene_info: dict, exif_meta: dict)
             "id": "ref-canon-natural-pro",
             "title": f"Canon Pro Reference — {scene_cat}",
             "source": "Canon Gallery / Featured Pro Grade",
-            "setupMatch": f"{focal}mm • f/{f_num:.1f} • ISO {iso} (98% Setup Match)",
+            "setupMatch": f"{focal}mm • f/{f_num:.1f} • ISO {iso} (Setup Match)",
             "styleBadge": "★ #1 Best Match (Auto-Applied)",
             "description": "True-to-life Canon color science with recovered highlight roll-off, open shadows, micro-contrast acutance, and balanced neutral-warm white balance.",
             "imageUrl": "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=900&q=85",
@@ -1827,15 +2040,13 @@ def _get_reference_presets_and_online_matches(scene_info: dict, exif_meta: dict)
         base_references[0]["imageUrl"] = "https://images.unsplash.com/photo-1444464666168-49d633b86797?auto=format&fit=crop&w=900&q=85"
         base_references[2]["imageUrl"] = "https://images.unsplash.com/photo-1552728089-57bdde30beb3?auto=format&fit=crop&w=900&q=85"
 
-    # Also attempt a quick non-blocking live query to Wikimedia Commons Featured Pictures for live setup inspiration
+    # Attempt live query & actual pixel analysis from Wikimedia Commons Featured Pictures
     try:
-        import urllib.request
-        import urllib.parse
         q = urllib.parse.quote(f"featured picture {scene_info.get('searchQuery', 'photography')}")
         api_url = (
             f"https://commons.wikimedia.org/w/api.php?action=query&generator=search"
             f"&gsrsearch=filetype:bitmap%20{q}&gsrlimit=2&prop=imageinfo&iiprop=url|extmetadata"
-            f"&iiurlwidth=800&format=json"
+            f"&iiurlwidth=640&format=json"
         )
         req = urllib.request.Request(api_url, headers={"User-Agent": "PhotoOrganizerApp/2.0"})
         with urllib.request.urlopen(req, timeout=2.2) as resp:
@@ -1846,6 +2057,22 @@ def _get_reference_presets_and_online_matches(scene_info: dict, exif_meta: dict)
                 thumb = ii.get("thumburl") or ii.get("url")
                 if thumb:
                     base_references[0]["liveReferenceUrl"] = thumb
+                    live_metrics = _analyze_remote_reference_metrics(thumb)
+                    if live_metrics:
+                        # Blend 55% live reference pixel profile with 45% safe pro baseline
+                        cur_sat = max(25.0, float(scene_info.get("meanSaturation", 75.0)))
+                        live_sat_mult = max(0.85, min(1.45, live_metrics["meanSat"] / cur_sat))
+                        safe_lum = max(95.0, min(165.0, live_metrics["meanLum"]))
+                        safe_warm = max(-6.0, min(16.0, live_metrics["warmthB"]))
+                        safe_tint = max(-6.0, min(8.0, live_metrics["tintA"]))
+
+                        base_references[0]["targetMeanLum"] = round(0.55 * safe_lum + 0.45 * base_references[0]["targetMeanLum"], 1)
+                        base_references[0]["targetWarmthB"] = round(0.55 * safe_warm + 0.45 * base_references[0]["targetWarmthB"], 1)
+                        base_references[0]["targetTintA"] = round(0.55 * safe_tint + 0.45 * base_references[0]["targetTintA"], 1)
+                        base_references[0]["targetSatMult"] = round(0.55 * live_sat_mult + 0.45 * base_references[0]["targetSatMult"], 2)
+                        base_references[0]["liveAnalyzed"] = True
+                        base_references[0]["source"] = "Wikimedia Commons Featured Match (Live Pixel-Analyzed)"
+                        base_references[0]["styleBadge"] = "★ #1 Live Online Match (Auto-Applied)"
     except Exception:
         pass
 
@@ -1854,7 +2081,7 @@ def _get_reference_presets_and_online_matches(scene_info: dict, exif_meta: dict)
 
 def _compute_dpp4_recipe(scene_info: dict, ref: dict) -> dict:
     """
-    Computes exact Canon Digital Photo Professional 4 (DPP 4) Tool Palette adjustments
+    Computes Canon Digital Photo Professional 4 (DPP 4) Tool Palette adjustments
     by comparing the unedited photo's histogram/color statistics against the reference target.
     """
     cur_lum = float(scene_info.get("meanLuminance", 120.0))
@@ -1863,18 +2090,17 @@ def _compute_dpp4_recipe(scene_info: dict, ref: dict) -> dict:
     # 1. Brightness EV (-3.00 to +3.00 in DPP 4)
     lum_diff = target_lum - cur_lum
     brightness_ev = round(max(-2.0, min(2.0, lum_diff / 38.0)), 2)
-    # Protect against highlight blowout when lifting brightness
     if scene_info.get("highlightClipPct", 0) > 4.0 and brightness_ev > 0.35:
         brightness_ev = 0.25
 
-    # 2. White Balance & Color Temp (K) + Fine Tune (AB / GM)
+    # 2. White Balance: split warmth delta between Kelvin (75%) and A/B fine-tune (25%) cleanly
     cur_b = float(scene_info.get("warmthB", 0.0))
     target_b = float(ref.get("targetWarmthB", 5.5))
     b_delta = target_b - cur_b
 
     base_k = int(ref.get("colorTempK", 5400))
-    adjusted_k = int(max(3200, min(8500, round((base_k + b_delta * 75.0) / 100.0) * 100)))
-    wb_shift_ab = int(max(-9, min(9, round(b_delta * 0.35))))
+    adjusted_k = int(max(3200, min(8500, round((base_k + b_delta * 70.0) / 100.0) * 100)))
+    wb_shift_ab = int(max(-9, min(9, round(b_delta * 0.22))))
     wb_shift_gm = int(max(-9, min(9, round((ref.get("targetTintA", 1.0) - scene_info.get("tintA", 0.0)) * 0.25))))
 
     # 3. Contrast (-4 to +4), Shadow (-5 to +5), Highlight (-5 to +5)
@@ -1944,53 +2170,83 @@ def _compute_dpp4_recipe(scene_info: dict, ref: dict) -> dict:
 
 def _apply_dpp4_recipe_rgb(img_rgb: np.ndarray, recipe: dict) -> np.ndarray:
     """
-    Applies the Canon DPP 4 Tool Palette recipe (Brightness EV, White Balance Kelvin/Shift,
-    Shadow/Highlight recovery, S-curve Contrast, Color Saturation, Noise Reduction, and Unsharp Mask)
-    directly to an RGB image array for instant Before/After preview and high-res export.
+    Applies the Canon DPP 4 Tool Palette recipe (Brightness EV, Auto Lighting Optimizer,
+    Shadow/Highlight recovery, S-curve Contrast, Color Temp K + WB Shifts, Picture Style
+    saturation curves, Luminance/Chrominance Noise Reduction, and Unsharp Mask)
+    directly to an RGB image array for interactive preview and high-res export.
     """
     out = img_rgb.astype(np.float32) / 255.0
 
-    # 1. Brightness EV adjustment (2^EV) with highlight-safe shoulder
-    ev = float(recipe.get("brightness", 0.0))
+    # 1. Brightness EV adjustment with smooth highlight roll-off
+    ev = float(recipe.get("brightness", 0.0) or 0.0)
     if abs(ev) > 0.01:
-        gain = float(2.0 ** (ev * 0.65))
-        out = np.clip(out * gain, 0.0, 1.0)
+        gain = float(2.0 ** (ev * 0.62))
+        out = out * gain
+        if gain > 1.0:
+            # Soft shoulder above 0.85 to preserve highlight detail
+            over = np.maximum(0.0, out - 0.85)
+            out = np.where(out > 0.85, 0.85 + over / (1.0 + over * 2.2), out)
+        out = np.clip(out, 0.0, 1.0)
 
-    # 2. Shadow (-5..+5) & Highlight (-5..+5) tone recovery
-    shadow_val = float(recipe.get("shadow", 0))
-    highlight_val = float(recipe.get("highlight", 0))
-    if abs(shadow_val) > 0.01 or abs(highlight_val) > 0.01:
+    # 2. Auto Lighting Optimizer (ALO) + Shadow (-5..+5) & Highlight (-5..+5) recovery
+    alo_map = {"off": 0.0, "low": 0.035, "standard": 0.075, "strong": 0.12}
+    alo_boost = alo_map.get(str(recipe.get("alo", "Standard")).strip().lower(), 0.05)
+    shadow_val = float(recipe.get("shadow", 0) or 0)
+    highlight_val = float(recipe.get("highlight", 0) or 0)
+    if alo_boost > 0.0 or abs(shadow_val) > 0.01 or abs(highlight_val) > 0.01:
         lum = 0.299 * out[:, :, 0] + 0.587 * out[:, :, 1] + 0.114 * out[:, :, 2]
-        # Shadow mask peaks in darks (lum < 0.45)
         shadow_mask = np.power(np.clip(1.0 - lum * 1.4, 0.0, 1.0), 1.6)[:, :, np.newaxis]
-        # Highlight mask peaks in brights (lum > 0.55)
         highlight_mask = np.power(np.clip((lum - 0.35) / 0.65, 0.0, 1.0), 1.6)[:, :, np.newaxis]
-
-        out = out + (shadow_val * 0.032) * shadow_mask + (highlight_val * 0.028) * highlight_mask
+        out = out + (shadow_val * 0.030 + alo_boost) * shadow_mask + (highlight_val * 0.028) * highlight_mask
         out = np.clip(out, 0.0, 1.0)
 
     # 3. Contrast (-4..+4) S-curve around midpoint 0.5
-    contrast_val = float(recipe.get("contrast", 0))
+    contrast_val = float(recipe.get("contrast", 0) or 0)
     if abs(contrast_val) > 0.01:
         c_factor = 1.0 + (contrast_val * 0.065)
         out = np.clip((out - 0.5) * c_factor + 0.5, 0.0, 1.0)
 
-    # 4. White Balance Color Temp & Tint shift in LAB space
+    # 4. White Balance Kelvin + Fine-Tune A/B & G/M + Chrominance/Luminance NR in LAB
     out_u8 = (out * 255.0).astype(np.uint8)
     lab = cv2.cvtColor(out_u8, cv2.COLOR_RGB2LAB).astype(np.float32)
-    wb_ab = float(recipe.get("wbShiftAB", 0))
-    wb_gm = float(recipe.get("wbShiftGM", 0))
-    color_tone = float(recipe.get("colorTone", 0))
-    # Shift LAB b* (warm/cool) and a* (magenta/green)
-    lab[:, :, 2] = np.clip(lab[:, :, 2] + wb_ab * 1.8, 0, 255)
+
+    nr_lum = float(recipe.get("nrLuminance", 0) or 0)
+    nr_chr = float(recipe.get("nrChrominance", 0) or 0)
+    if nr_chr >= 2.0:
+        k_sigma = min(2.2, nr_chr * 0.18)
+        lab[:, :, 1] = cv2.GaussianBlur(lab[:, :, 1], (0, 0), sigmaX=k_sigma)
+        lab[:, :, 2] = cv2.GaussianBlur(lab[:, :, 2], (0, 0), sigmaX=k_sigma)
+    if nr_lum >= 3.0:
+        l_u8 = np.clip(lab[:, :, 0], 0, 255).astype(np.uint8)
+        smoothed_l = cv2.bilateralFilter(l_u8, d=5, sigmaColor=min(45.0, nr_lum * 3.5), sigmaSpace=4.0).astype(np.float32)
+        blend = min(0.55, nr_lum / 22.0)
+        lab[:, :, 0] = lab[:, :, 0] * (1.0 - blend) + smoothed_l * blend
+
+    color_temp_k = float(recipe.get("colorTempK", 5400) or 5400)
+    kelvin_b_shift = max(-14.0, min(14.0, (color_temp_k - 5400.0) / 145.0))
+    wb_ab = float(recipe.get("wbShiftAB", 0) or 0)
+    wb_gm = float(recipe.get("wbShiftGM", 0) or 0)
+    color_tone = float(recipe.get("colorTone", 0) or 0)
+
+    lab[:, :, 2] = np.clip(lab[:, :, 2] + kelvin_b_shift + wb_ab * 1.4, 0, 255)
     lab[:, :, 1] = np.clip(lab[:, :, 1] + wb_gm * 1.4 + color_tone * 1.2, 0, 255)
-    out_u8 = cv2.cvtColor(lab.astype(np.uint8), cv2.COLOR_LAB2RGB)
+    out_u8 = cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB)
 
     # 5. Color Saturation (-4..+4) + Picture Style boost
-    sat_slider = float(recipe.get("colorSaturation", 0))
+    sat_slider = float(recipe.get("colorSaturation", 0) or 0)
     pic_style = str(recipe.get("pictureStyle", "Standard"))
-    style_sat_bonus = 0.08 if pic_style == "Landscape" else (-0.05 if pic_style == "Neutral" else 0.03)
-    sat_mult = max(0.5, min(1.6, 1.0 + (sat_slider * 0.06) + style_sat_bonus))
+    if pic_style == "Monochrome":
+        sat_mult = 0.0
+    else:
+        style_sat_bonus = {
+            "Landscape": 0.08,
+            "Neutral": -0.05,
+            "Faithful": -0.02,
+            "Portrait": 0.02,
+            "Fine Detail": 0.04,
+            "Standard": 0.03,
+        }.get(pic_style, 0.02)
+        sat_mult = max(0.35, min(1.65, 1.0 + (sat_slider * 0.06) + style_sat_bonus))
 
     if abs(sat_mult - 1.0) > 0.01:
         hsv = cv2.cvtColor(out_u8, cv2.COLOR_RGB2HSV).astype(np.float32)
@@ -1998,9 +2254,9 @@ def _apply_dpp4_recipe_rgb(img_rgb: np.ndarray, recipe: dict) -> np.ndarray:
         out_u8 = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB)
 
     # 6. Unsharp Mask (Strength 0..10, Fineness 0..10, Threshold 0..10)
-    strength = float(recipe.get("unsharpStrength", 4))
-    fineness = float(recipe.get("unsharpFineness", 3))
-    threshold = int(recipe.get("unsharpThreshold", 2))
+    strength = float(recipe.get("unsharpStrength", 4) or 0)
+    fineness = float(recipe.get("unsharpFineness", 3) or 3)
+    threshold = int(recipe.get("unsharpThreshold", 2) or 0)
     if strength > 0:
         sigma = max(0.6, 0.4 + fineness * 0.22)
         blurred = cv2.GaussianBlur(out_u8, (0, 0), sigmaX=sigma)
@@ -2009,8 +2265,7 @@ def _apply_dpp4_recipe_rgb(img_rgb: np.ndarray, recipe: dict) -> np.ndarray:
             mask = (np.abs(diff) >= (threshold * 1.5)).astype(np.float32)
             diff = diff * mask
         amount = strength * 0.14
-        sharpened = np.clip(out_u8.astype(np.float32) + diff * amount, 0, 255).astype(np.uint8)
-        out_u8 = sharpened
+        out_u8 = np.clip(out_u8.astype(np.float32) + diff * amount, 0, 255).astype(np.uint8)
 
     return out_u8
 
@@ -2152,6 +2407,9 @@ def api_toggle_top_pick():
     if not target.exists():
         return jsonify({"success": False, "error": f"Folder not found: {folder_path}"}), 400
 
+    if _safe_child_path(target, filename) is None:
+        return jsonify({"success": False, "error": f"Invalid filename: {filename}"}), 400
+
     if action == "remove":
         affected = _remove_shot_from_top_picks(target, filename)
     else:
@@ -2186,8 +2444,15 @@ def api_open_top_picks_folder():
     return jsonify({"success": True, "topPicksFolder": str(top_dir)})
 
 
-def _resolve_photo_rgb_and_exif(folder_path: str, filename: str) -> tuple[np.ndarray, dict, Path | None]:
-    """Loads an image from <folder>/Top Picks or <folder> (or generates a demo image in Demo Mode)."""
+def _resolve_photo_full(
+    folder_path: str,
+    filename: str,
+) -> tuple[np.ndarray | None, dict, Path | None, Path | None, str | None]:
+    """
+    Safely loads an image and its companion JPG/EXIF metadata from
+    <folder>/Top Picks, <folder>, Needs_Review, or .trash_quarantine (or Demo Mode).
+    Returns (img_rgb, exif_meta, candidate_path, eval_jpg, error_msg).
+    """
     if not folder_path or "(Demo Mode)" in folder_path:
         img_rgb = _generate_demo_sample_rgb(filename)
         exif_meta = {
@@ -2197,35 +2462,129 @@ def _resolve_photo_rgb_and_exif(folder_path: str, filename: str) -> tuple[np.nda
             "exposure_time": 0.001,
             "exif_summary": "1/1000s • f/2.8 • ISO 400 • 85mm"
         }
-        return img_rgb, exif_meta, None
+        return img_rgb, exif_meta, None, None, None
 
     target = Path(folder_path).expanduser().resolve()
+    if not target.exists() or not target.is_dir():
+        return None, {}, None, None, f"Folder not found: {folder_path}"
+
+    if _safe_child_path(target, filename) is None:
+        return None, {}, None, None, f"Invalid filename: {filename}"
+
     top_dir = target / "Top Picks"
+    search_dirs = (top_dir, target, target / "Needs_Review", target / ".trash_quarantine")
     stem = Path(filename).stem.upper()
 
-    # Prefer companion JPG for fast pixel loading if both RAW and JPG exist, while keeping RAW path for DPP 4
-    candidate_path = top_dir / filename
-    if not candidate_path.exists():
-        candidate_path = target / filename
+    candidate_path = None
+    for d in search_dirs:
+        cand = _safe_child_path(d, filename)
+        if cand is not None and cand.exists() and cand.is_file():
+            candidate_path = cand
+            break
 
     eval_jpg = None
-    for search_dir in (top_dir, target):
-        if search_dir.exists():
-            for f in search_dir.iterdir():
-                if f.is_file() and f.stem.upper() == stem and f.suffix.lower() in JPG_EXTENSIONS:
-                    if not f.name.startswith("Edited_"):
-                        eval_jpg = f
-                        break
+    for d in search_dirs:
+        if d.exists() and d.is_dir():
+            for f in sorted(d.iterdir(), key=lambda p: p.name.lower()):
+                if (
+                    f.is_file()
+                    and f.stem.upper() == stem
+                    and f.suffix.lower() in JPG_EXTENSIONS
+                    and not _is_generated_edit_file(f)
+                ):
+                    eval_jpg = f
+                    if candidate_path is None:
+                        candidate_path = f
+                    break
         if eval_jpg:
             break
 
+    if candidate_path is None:
+        return None, {}, None, None, f"Photo '{filename}' not found in folder or Top Picks."
+
     exif_meta = extract_exif_metadata(eval_jpg or candidate_path)
     img_bgr = load_image_bgr(candidate_path, companion_jpg=eval_jpg)
-    if img_bgr is not None:
-        img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
-    else:
+    if img_bgr is None:
+        return None, exif_meta, candidate_path, eval_jpg, f"Could not decode image: {filename}"
+
+    img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+    return img_rgb, exif_meta, candidate_path, eval_jpg, None
+
+
+def _resolve_photo_rgb_and_exif(folder_path: str, filename: str) -> tuple[np.ndarray, dict, Path | None]:
+    """Compatibility helper returning (img_rgb, exif_meta, resolved_path)."""
+    img_rgb, exif_meta, candidate_path, _, _ = _resolve_photo_full(folder_path, filename)
+    if img_rgb is None:
         img_rgb = _generate_demo_sample_rgb(filename)
     return img_rgb, exif_meta, candidate_path
+
+
+def _format_dpp4_recipe_lines(filename: str, recipe: dict) -> list[str]:
+    return [
+        "============================================================",
+        " CANON DIGITAL PHOTO PROFESSIONAL 4 (DPP 4) EDIT RECIPE",
+        f" Target Image : {filename or 'Top Picks'}",
+        f" Reference    : {recipe.get('referenceTitle', 'AI Reference Match')}",
+        "============================================================",
+        f" BrightnessAdjustment : {float(recipe.get('brightness', 0) or 0):+.2f} EV",
+        f" Picture Style        : {recipe.get('pictureStyle', 'Fine Detail')}",
+        f" White Balance        : {recipe.get('whiteBalanceMode', 'Color Temperature')} ({int(float(recipe.get('colorTempK', 5400) or 5400))}K)",
+        f" WB Fine-Tune         : A/B {int(float(recipe.get('wbShiftAB', 0) or 0)):+d} | G/M {int(float(recipe.get('wbShiftGM', 0) or 0)):+d}",
+        f" Contrast             : {int(float(recipe.get('contrast', 0) or 0)):+d}",
+        f" Shadow               : {int(float(recipe.get('shadow', 0) or 0)):+d}",
+        f" Highlight            : {int(float(recipe.get('highlight', 0) or 0)):+d}",
+        f" Color Tone           : {int(float(recipe.get('colorTone', 0) or 0)):+d}",
+        f" Color Saturation     : {int(float(recipe.get('colorSaturation', 0) or 0)):+d}",
+        f" Auto Lighting Opt.   : {recipe.get('alo', 'Standard')}",
+        f" Unsharp Mask         : Strength {recipe.get('unsharpStrength', 5)} | Fineness {recipe.get('unsharpFineness', 3)} | Threshold {recipe.get('unsharpThreshold', 2)}",
+        f" Noise Reduction      : Luminance {recipe.get('nrLuminance', 2)} | Chrominance {recipe.get('nrChrominance', 3)}",
+        "============================================================",
+    ]
+
+
+def _save_ai_edit_and_recipe_card(
+    top_dir: Path,
+    filename: str,
+    img_rgb: np.ndarray,
+    recipe: dict,
+    resolved_path: Path | None = None,
+    eval_jpg: Path | None = None,
+) -> tuple[Path, Path]:
+    """Saves EXIF-preserved Edited_<stem>.JPG and <stem>_DPP4_Recipe.txt in top_dir."""
+    top_dir.mkdir(exist_ok=True)
+    stem = Path(filename).stem
+    out_jpg = top_dir / f"Edited_{stem}.JPG"
+    edited_rgb = _apply_dpp4_recipe_rgb(img_rgb, recipe)
+
+    save_kwargs = {"format": "JPEG", "quality": 96, "subsampling": 0}
+    exif_bytes = _extract_upright_exif_bytes(resolved_path, eval_jpg)
+    if exif_bytes:
+        save_kwargs["exif"] = exif_bytes
+    try:
+        Image.fromarray(edited_rgb).save(str(out_jpg), **save_kwargs)
+    except Exception:
+        Image.fromarray(edited_rgb).save(str(out_jpg), format="JPEG", quality=96, subsampling=0)
+
+    recipe_txt = top_dir / f"{stem}_DPP4_Recipe.txt"
+    recipe_txt.write_text("\n".join(_format_dpp4_recipe_lines(filename, recipe)), encoding="utf-8")
+    return out_jpg, recipe_txt
+
+
+def _pick_top_picks_source_file(top_dir: Path, filename: str) -> Path | None:
+    """Returns the source file inside top_dir (preferring Canon RAW if available)."""
+    stem = Path(filename).stem.upper()
+    raw_candidate = None
+    any_candidate = None
+    for f in sorted(top_dir.iterdir(), key=lambda p: p.name.lower()):
+        if not f.is_file() or _is_generated_edit_file(f):
+            continue
+        if f.stem.upper() == stem or f.name == filename:
+            if f.suffix.lower() in RAW_EXTENSIONS:
+                raw_candidate = f
+                break
+            elif f.suffix.lower() in SUPPORTED_EXTENSIONS:
+                any_candidate = f
+    return raw_candidate or any_candidate
 
 
 @app.route("/api/edit/analyze", methods=["POST"])
@@ -2243,7 +2602,11 @@ def api_edit_analyze():
     if not filename:
         return jsonify({"success": False, "error": "Missing filename"}), 400
 
-    img_rgb, exif_meta, resolved_path = _resolve_photo_rgb_and_exif(folder_path, filename)
+    img_rgb, exif_meta, resolved_path, _, err_msg = _resolve_photo_full(folder_path, filename)
+    if img_rgb is None:
+        status = 400 if (err_msg and "Invalid" in err_msg) else 404
+        return jsonify({"success": False, "error": err_msg or "Photo not found"}), status
+
     scene_info = _analyze_scene_and_color_profile(img_rgb, exif_meta)
     references = _get_reference_presets_and_online_matches(scene_info, exif_meta)
 
@@ -2282,7 +2645,11 @@ def api_edit_render():
     if not filename:
         return jsonify({"success": False, "error": "Missing filename"}), 400
 
-    img_rgb, _, _ = _resolve_photo_rgb_and_exif(folder_path, filename)
+    img_rgb, _, _, _, err_msg = _resolve_photo_full(folder_path, filename)
+    if img_rgb is None:
+        status = 400 if (err_msg and "Invalid" in err_msg) else 404
+        return jsonify({"success": False, "error": err_msg or "Photo not found"}), status
+
     edited_rgb = _apply_dpp4_recipe_rgb(img_rgb, recipe)
 
     return jsonify({
@@ -2293,53 +2660,37 @@ def api_edit_render():
 
 @app.route("/api/edit/save", methods=["POST"])
 def api_edit_save():
-    """Saves the high-resolution edited image and DPP 4 Recipe card into <folder>/Top Picks."""
+    """Saves the high-resolution edited image (with EXIF) and DPP 4 Recipe card into <folder>/Top Picks."""
     data = request.get_json() or {}
     folder_path = data.get("folderPath", "").strip()
     filename = data.get("filename", "").strip()
     recipe = data.get("recipe") or {}
 
+    if not filename:
+        return jsonify({"success": False, "error": "Missing filename"}), 400
+
     if not folder_path or "(Demo Mode)" in folder_path:
+        stem = Path(filename).stem
         return jsonify({
             "success": True,
             "isDemo": True,
-            "savedPath": f"C:\\Demo_Photos\\2026-Canon-Shoot\\Top Picks\\Edited_{Path(filename).stem}.JPG",
-            "recipePath": f"C:\\Demo_Photos\\2026-Canon-Shoot\\Top Picks\\{Path(filename).stem}_DPP4_Recipe.txt"
+            "savedPath": f"C:\\Demo_Photos\\2026-Canon-Shoot\\Top Picks\\Edited_{stem}.JPG",
+            "savedFilename": f"Edited_{stem}.JPG",
+            "recipePath": f"C:\\Demo_Photos\\2026-Canon-Shoot\\Top Picks\\{stem}_DPP4_Recipe.txt"
         })
 
     target = Path(folder_path).expanduser().resolve()
+    if _safe_child_path(target, filename) is None:
+        return jsonify({"success": False, "error": f"Invalid filename: {filename}"}), 400
+
+    img_rgb, _, resolved_path, eval_jpg, err_msg = _resolve_photo_full(folder_path, filename)
+    if img_rgb is None:
+        return jsonify({"success": False, "error": err_msg or "Photo not found"}), 404
+
     top_dir = target / "Top Picks"
-    top_dir.mkdir(exist_ok=True)
-
-    img_rgb, _, _ = _resolve_photo_rgb_and_exif(folder_path, filename)
-    # Render at higher resolution (up to 2400px) for saved output
-    stem = Path(filename).stem
-    out_jpg = top_dir / f"Edited_{stem}.JPG"
-    edited_rgb = _apply_dpp4_recipe_rgb(img_rgb, recipe)
-    Image.fromarray(edited_rgb).save(str(out_jpg), format="JPEG", quality=96, subsampling=0)
-
-    recipe_txt = top_dir / f"{stem}_DPP4_Recipe.txt"
-    recipe_lines = [
-        f"============================================================",
-        f" CANON DIGITAL PHOTO PROFESSIONAL 4 (DPP 4) EDIT RECIPE",
-        f" Target Image : {filename}",
-        f" Reference    : {recipe.get('referenceTitle', 'AI Reference Match')}",
-        f"============================================================",
-        f" BrightnessAdjustment : {recipe.get('brightness', 0):+.2f} EV",
-        f" Picture Style        : {recipe.get('pictureStyle', 'Fine Detail')}",
-        f" White Balance        : {recipe.get('whiteBalanceMode', 'Color Temperature')} ({recipe.get('colorTempK', 5400)}K)",
-        f" WB Fine-Tune         : A/B {recipe.get('wbShiftAB', 0):+d} | G/M {recipe.get('wbShiftGM', 0):+d}",
-        f" Contrast             : {recipe.get('contrast', 0):+d}",
-        f" Shadow               : {recipe.get('shadow', 0):+d}",
-        f" Highlight            : {recipe.get('highlight', 0):+d}",
-        f" Color Tone           : {recipe.get('colorTone', 0):+d}",
-        f" Color Saturation     : {recipe.get('colorSaturation', 0):+d}",
-        f" Auto Lighting Opt.   : {recipe.get('alo', 'Standard')}",
-        f" Unsharp Mask         : Strength {recipe.get('unsharpStrength', 5)} | Fineness {recipe.get('unsharpFineness', 3)} | Threshold {recipe.get('unsharpThreshold', 2)}",
-        f" Noise Reduction      : Luminance {recipe.get('nrLuminance', 2)} | Chrominance {recipe.get('nrChrominance', 3)}",
-        f"============================================================"
-    ]
-    recipe_txt.write_text("\n".join(recipe_lines), encoding="utf-8")
+    out_jpg, recipe_txt = _save_ai_edit_and_recipe_card(
+        top_dir, filename, img_rgb, recipe, resolved_path=resolved_path, eval_jpg=eval_jpg
+    )
 
     return jsonify({
         "success": True,
@@ -2349,111 +2700,164 @@ def api_edit_save():
     })
 
 
-@app.route("/api/edit/launch-dpp4", methods=["POST"])
-def api_launch_dpp4():
-    """
-    Launches Canon Digital Photo Professional 4 (Dpp4.exe) on the Top Picks folder / selected RAW photo,
-    saves & copies the exact DPP 4 recipe to the Windows clipboard, and optionally triggers GUI automation
-    to open the Tool Palette and apply adjustments inside DPP 4.
-    """
-    data = request.get_json() or {}
-    folder_path = data.get("folderPath", "").strip()
-    filename = data.get("filename", "").strip()
+def _handle_dpp4_request(data: dict, default_open_gui: bool, default_apply_engine: bool):
+    """Shared handler for /api/edit/execute-dpp4 and /api/edit/launch-dpp4."""
+    folder_path = str(data.get("folderPath", "")).strip()
+    filename = str(data.get("filename", "")).strip()
     recipe = data.get("recipe") or {}
-    auto_apply = bool(data.get("autoApply", False))
+    apply_engine = bool(data.get("autoApply", default_apply_engine))
+    open_gui = bool(data.get("openGui", default_open_gui))
+    restart_hung = bool(data.get("restartHungDpp4", False))
 
+    if folder_path and filename:
+        check_target = Path(folder_path).expanduser().resolve()
+        if "(Demo Mode)" not in folder_path and _safe_child_path(check_target, filename) is None:
+            return jsonify({"success": False, "error": f"Invalid filename: {filename}"}), 400
+
+    summary_text = "\n".join(_format_dpp4_recipe_lines(filename or "Top Picks", recipe))
     dpp4_exe = _find_dpp4_exe()
+
+    # In Demo Mode (or cross-platform UI testing without DPP 4), return a clean simulated studio payload
+    if (not folder_path or "(Demo Mode)" in folder_path) and (not open_gui or not dpp4_exe):
+        stem = Path(filename).stem if filename else "IMG_3101"
+        return jsonify({
+            "success": True,
+            "isDemo": True,
+            "dpp4Path": str(dpp4_exe) if dpp4_exe else None,
+            "openedTarget": f"C:\\Demo_Photos\\2026-Canon-Shoot\\Top Picks\\{stem}_DPP4.JPG",
+            "autoApplied": apply_engine,
+            "guiOpened": False,
+            "blockedByHungProcess": False,
+            "hungPids": [],
+            "engine": {
+                "attempted": True,
+                "succeeded": True,
+                "dr4Written": True,
+                "dr4Path": f"C:\\Demo_Photos\\2026-Canon-Shoot\\Top Picks\\{stem}.dr4",
+                "embeddedSaved": True,
+                "embeddedCopyPath": f"C:\\Demo_Photos\\2026-Canon-Shoot\\Top Picks\\{stem}_DPP4.JPG",
+                "renderedSaved": True,
+                "renderedJpgPath": f"C:\\Demo_Photos\\2026-Canon-Shoot\\Top Picks\\DPP4_Edited_{stem}.JPG",
+                "warnings": ["Demo Mode simulation (scan a real local folder on Windows to run Canon DapServiceFramework.dll)."]
+            },
+            "recipeSummary": summary_text
+        })
+
     if not dpp4_exe:
         return jsonify({
             "success": False,
+            "platformSupported": sys.platform == "win32",
             "error": "Canon Digital Photo Professional 4 (Dpp4.exe) was not found in C:\\Program Files\\Canon\\Digital Photo Professional 4."
         }), 404
 
-    # Prepare target path in Top Picks (prefer the RAW .CR2/.CR3 file if available so DPP 4 unlocks full RAW controls)
-    target_arg = None
     top_dir = None
+    source_path = None
+    saved_ai_path = None
     if folder_path and "(Demo Mode)" not in folder_path:
         target = Path(folder_path).expanduser().resolve()
+        if not target.exists():
+            return jsonify({"success": False, "error": f"Folder not found: {folder_path}"}), 400
         top_dir = target / "Top Picks"
         top_dir.mkdir(exist_ok=True)
         if filename:
             _copy_shot_to_top_picks(target, filename)
-            stem = Path(filename).stem.upper()
-            raw_candidate = None
-            any_candidate = None
-            for f in top_dir.iterdir():
-                if f.is_file() and f.stem.upper() == stem:
-                    if f.suffix.lower() in RAW_EXTENSIONS:
-                        raw_candidate = f
-                        break
-                    elif not f.name.startswith("Edited_"):
-                        any_candidate = f
-            chosen_file = raw_candidate or any_candidate
-            target_arg = str(chosen_file if chosen_file else top_dir)
-        else:
-            target_arg = str(top_dir)
+            source_path = _pick_top_picks_source_file(top_dir, filename)
+            img_rgb, _, resolved_path, eval_jpg, _ = _resolve_photo_full(folder_path, filename)
+            if img_rgb is not None:
+                out_jpg, _ = _save_ai_edit_and_recipe_card(
+                    top_dir, filename, img_rgb, recipe, resolved_path=resolved_path, eval_jpg=eval_jpg
+                )
+                saved_ai_path = str(out_jpg)
 
-    # Format recipe summary for clipboard & sidecar file
-    summary_text = (
-        f"Canon DPP 4 Recipe for {filename or 'Top Picks'}:\n"
-        f"• Brightness: {float(recipe.get('brightness', 0)):+.2f} EV\n"
-        f"• Picture Style: {recipe.get('pictureStyle', 'Fine Detail')}\n"
-        f"• White Balance: {recipe.get('whiteBalanceMode', 'Daylight')} ({recipe.get('colorTempK', 5400)}K, A/B {int(recipe.get('wbShiftAB', 0)):+d}, G/M {int(recipe.get('wbShiftGM', 0)):+d})\n"
-        f"• Contrast: {int(recipe.get('contrast', 0)):+d} | Shadow: {int(recipe.get('shadow', 0)):+d} | Highlight: {int(recipe.get('highlight', 0)):+d}\n"
-        f"• Color Tone: {int(recipe.get('colorTone', 0)):+d} | Saturation: {int(recipe.get('colorSaturation', 0)):+d} | ALO: {recipe.get('alo', 'Standard')}\n"
-        f"• Unsharp Mask: Strength {recipe.get('unsharpStrength', 5)}, Fineness {recipe.get('unsharpFineness', 3)}, Threshold {recipe.get('unsharpThreshold', 2)}\n"
-        f"• Noise Reduction: Lum {recipe.get('nrLuminance', 2)}, Chr {recipe.get('nrChrominance', 3)}"
-    )
-
-    if top_dir and filename:
+    if sys.platform == "win32":
         try:
-            (top_dir / f"{Path(filename).stem}_DPP4_Recipe.txt").write_text(summary_text, encoding="utf-8")
-            # Also save the AI-edited high-res image alongside it in Top Picks
-            img_rgb, _, _ = _resolve_photo_rgb_and_exif(folder_path, filename)
-            edited_rgb = _apply_dpp4_recipe_rgb(img_rgb, recipe)
-            Image.fromarray(edited_rgb).save(str(top_dir / f"Edited_{Path(filename).stem}.JPG"), format="JPEG", quality=96, subsampling=0)
+            subprocess.run(["clip"], input=summary_text, text=True, capture_output=True, timeout=3, check=False)
         except Exception:
             pass
 
-    try:
-        # Copy recipe text to Windows clipboard
-        if sys.platform == "win32":
-            subprocess.run(["clip"], input=summary_text, text=True, timeout=3, check=False)
+    if dpp4_bridge is not None:
+        bridge_res = dpp4_bridge.execute_dpp4_bridge(
+            dpp4_exe=dpp4_exe,
+            source_path=source_path,
+            top_dir=top_dir,
+            recipe=recipe,
+            apply_engine=bool(apply_engine and source_path),
+            open_gui=open_gui,
+            restart_hung_dpp4=restart_hung,
+            gui_target=str(source_path or top_dir or ""),
+        )
+    else:
+        bridge_res = {
+            "success": False,
+            "error": "dpp4_bridge module unavailable.",
+            "engine": {"attempted": False, "succeeded": False},
+            "guiOpened": False,
+            "blockedByHungProcess": False,
+            "hungPids": [],
+        }
 
-        cmd = [str(dpp4_exe)]
-        if target_arg:
-            cmd.append(target_arg)
-        subprocess.Popen(cmd)
+    engine = bridge_res.get("engine") or {}
+    gui_opened = bool(bridge_res.get("guiOpened", False))
+    blocked_hung = bool(bridge_res.get("blockedByHungProcess", False))
+    hung_pids = bridge_res.get("hungPids") or []
+    opened_target = bridge_res.get("guiTarget") or str(source_path or top_dir or "Canon DPP 4")
 
-        # If user selected Auto-Apply inside DPP 4, launch non-blocking Windows UI automation helper
-        if auto_apply and sys.platform == "win32":
-            ev_val = f"{float(recipe.get('brightness', 0)):.2f}"
-            ps_auto = (
-                "Add-Type -AssemblyName System.Windows.Forms; "
-                "$ws = New-Object -ComObject WScript.Shell; "
-                "for ($i=0; $i -lt 20; $i++) { "
-                "  Start-Sleep -Milliseconds 500; "
-                "  if ($ws.AppActivate('Digital Photo Professional')) { break } "
-                "} "
-                "Start-Sleep -Milliseconds 800; "
-                "[System.Windows.Forms.SendKeys]::SendWait('^t'); "
-                "Start-Sleep -Milliseconds 400; "
-                f"[System.Windows.Forms.SendKeys]::SendWait('{ev_val}{{ENTER}}');"
-            )
-            subprocess.Popen(
-                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_auto],
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            )
+    # Treat pure GUI-open calls blocked by a hung background process with no engine output as conflict
+    overall_ok = bool(bridge_res.get("success", False))
+    status_code = 200
+    err_out = bridge_res.get("error") or engine.get("error") or ""
+    if open_gui and blocked_hung and not engine.get("succeeded"):
+        overall_ok = False
+        status_code = 409
+        err_out = (
+            f"Canon DPP 4 background process (PID {', '.join(map(str, hung_pids))}) is stuck without a window "
+            "and blocking new launches. Click 'Restart Stuck DPP 4 & Open' to clear it."
+        )
+    elif not overall_ok:
+        status_code = 500
 
-        return jsonify({
-            "success": True,
-            "dpp4Path": str(dpp4_exe),
-            "openedTarget": target_arg or "Canon DPP 4",
-            "autoApplied": auto_apply,
-            "recipeSummary": summary_text
-        })
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+    items = _list_top_picks_items(Path(folder_path).expanduser().resolve()) if (folder_path and "(Demo Mode)" not in folder_path) else None
+
+    return jsonify({
+        "success": overall_ok,
+        "error": err_out or None,
+        "dpp4Path": str(dpp4_exe),
+        "openedTarget": opened_target,
+        "autoApplied": bool(engine.get("succeeded", False)),
+        "guiOpened": gui_opened,
+        "guiPid": bridge_res.get("guiPid"),
+        "blockedByHungProcess": blocked_hung,
+        "hungPids": hung_pids,
+        "engine": engine,
+        "savedAiPath": saved_ai_path,
+        "dr4Path": engine.get("dr4Path"),
+        "dpp4RenderedPath": engine.get("renderedJpgPath"),
+        "embeddedCopyPath": engine.get("embeddedCopyPath"),
+        "recipeSummary": summary_text,
+        "items": items
+    }), status_code
+
+
+@app.route("/api/edit/execute-dpp4", methods=["POST"])
+def api_execute_dpp4():
+    """
+    Executes the recipe natively via Canon DPP 4 SDK (DapServiceFramework.dll),
+    writing `<stem>.dr4`, `<stem>_DPP4.<ext>`, and Canon-developed `DPP4_Edited_<stem>.JPG`,
+    and optionally launching the Dpp4.exe GUI window.
+    """
+    data = request.get_json() or {}
+    return _handle_dpp4_request(data, default_open_gui=False, default_apply_engine=True)
+
+
+@app.route("/api/edit/launch-dpp4", methods=["POST"])
+def api_launch_dpp4():
+    """
+    Launches Canon Digital Photo Professional 4 (Dpp4.exe) on the Top Picks photo,
+    copies the recipe to clipboard, and when `autoApply` is True executes the native
+    Canon DPP 4 SDK engine before opening the edited file in DPP 4.
+    """
+    data = request.get_json() or {}
+    return _handle_dpp4_request(data, default_open_gui=True, default_apply_engine=False)
 
 
 def _free_port_if_in_use(port: int) -> None:

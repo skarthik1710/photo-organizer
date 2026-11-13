@@ -19,7 +19,7 @@
 
   <!-- Top Navigation Bar -->
   <header class="border-b border-slate-800 bg-slate-900/90 backdrop-blur sticky top-0 z-50">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 min-h-16 py-2 flex flex-wrap items-center justify-between gap-3">
       <div class="flex items-center space-x-3">
         <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 via-violet-500 to-amber-500 flex items-center justify-center shadow-lg shadow-indigo-500/20 text-white font-bold text-xl">
           📷
@@ -33,8 +33,8 @@
         </div>
       </div>
 
-      <!-- Step Indicator Badges -->
-      <nav class="hidden lg:flex items-center space-x-1" aria-label="Workflow Steps">
+      <!-- Step Indicator Badges (responsive across desktop & smaller screens) -->
+      <nav class="flex flex-wrap items-center gap-1 order-3 lg:order-2 w-full lg:w-auto" aria-label="Workflow Steps">
         <button id="nav-step-1" class="px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center space-x-1.5 bg-indigo-600 text-white shadow-sm">
           <span class="w-4 h-4 rounded-full bg-white/20 flex items-center justify-center text-[10px]">1</span>
           <span>Folder Path</span>
@@ -66,7 +66,7 @@
         </button>
       </nav>
 
-      <div class="flex items-center space-x-3">
+      <div class="flex items-center space-x-3 order-2 lg:order-3">
         <button id="help-btn" class="p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition text-sm">
           💡 Tips
         </button>
@@ -752,12 +752,14 @@
                 <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3 space-y-1.5">
                   <label class="font-semibold text-slate-200 block">Picture Style</label>
                   <select id="select-dpp-picture-style" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white">
+                    <option value="Auto">Auto</option>
                     <option value="Fine Detail">Fine Detail</option>
                     <option value="Portrait">Portrait</option>
                     <option value="Landscape">Landscape</option>
                     <option value="Standard">Standard</option>
                     <option value="Neutral">Neutral</option>
                     <option value="Faithful">Faithful</option>
+                    <option value="Monochrome">Monochrome</option>
                   </select>
                 </div>
                 <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3 space-y-1.5">
@@ -765,11 +767,23 @@
                     <label class="font-semibold text-slate-200">White Balance (K)</label>
                     <span id="val-dpp-colortemp" class="font-mono text-indigo-300 font-bold">5400K</span>
                   </div>
-                  <input id="slider-dpp-wb-ab" type="range" min="-9" max="9" step="1" value="0" class="w-full accent-indigo-500 cursor-pointer" title="Amber / Blue WB Shift (-9 to +9)">
-                  <div class="flex justify-between text-[10px] text-slate-500 font-mono">
-                    <span>Cool (-B)</span>
-                    <span id="val-dpp-wb-shift">A/B: 0</span>
-                    <span>Warm (+A)</span>
+                  <input id="slider-dpp-colortemp" type="range" min="3200" max="8500" step="100" value="5400" class="w-full accent-amber-400 cursor-pointer" title="Color Temperature (3200K - 8500K)">
+                  <div class="grid grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <input id="slider-dpp-wb-ab" type="range" min="-9" max="9" step="1" value="0" class="w-full accent-indigo-500 cursor-pointer" title="Amber / Blue WB Shift (-9 to +9)">
+                      <div class="flex justify-between text-[9px] text-slate-500 font-mono">
+                        <span>-B</span><span>A/B</span><span>+A</span>
+                      </div>
+                    </div>
+                    <div>
+                      <input id="slider-dpp-wb-gm" type="range" min="-9" max="9" step="1" value="0" class="w-full accent-emerald-500 cursor-pointer" title="Green / Magenta WB Shift (-9 to +9)">
+                      <div class="flex justify-between text-[9px] text-slate-500 font-mono">
+                        <span>-G</span><span>G/M</span><span>+M</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="text-center text-[10px] text-slate-400 font-mono">
+                    <span id="val-dpp-wb-shift">A/B: 0 • G/M: 0</span>
                   </div>
                 </div>
               </div>
@@ -808,9 +822,14 @@
                   </div>
                   <input id="slider-dpp-saturation" type="range" min="-4" max="4" step="1" value="0" class="w-full accent-emerald-500 cursor-pointer">
                 </div>
-                <div class="flex items-center justify-between pt-1 border-t border-slate-800/80">
-                  <span class="text-slate-400">Auto Lighting Optimizer (ALO):</span>
-                  <span id="val-dpp-alo" class="px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-300 font-mono text-[11px]">Standard</span>
+                <div class="flex items-center justify-between pt-1.5 border-t border-slate-800/80 gap-2">
+                  <label for="select-dpp-alo" class="text-slate-400">Auto Lighting Optimizer (ALO):</label>
+                  <select id="select-dpp-alo" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-mono text-indigo-300">
+                    <option value="Off">Off</option>
+                    <option value="Low">Low</option>
+                    <option value="Standard" selected>Standard</option>
+                    <option value="Strong">Strong</option>
+                  </select>
                 </div>
               </div>
 
@@ -828,19 +847,31 @@
               </div>
             </div>
 
-            <!-- Action Buttons: Save AI Edit + Launch DPP 4 + Auto-Apply in DPP 4 -->
+            <!-- Action Buttons: Save AI Edit + Native DPP 4 SDK Execution + Open Window -->
             <div class="space-y-2.5 pt-2 border-t border-slate-800">
               <button id="save-edited-photo-btn" class="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl text-xs shadow-lg shadow-emerald-600/20 flex items-center justify-center space-x-2 transition cursor-pointer">
                 <span>💾 Save AI-Edited Photo &amp; Recipe into "Top Picks"</span>
               </button>
 
-              <button id="launch-dpp4-photo-btn" class="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl text-xs shadow-lg shadow-indigo-600/20 flex items-center justify-center space-x-2 transition cursor-pointer">
-                <span>📷 Open Photo in Canon DPP 4 (Copies Recipe to Clipboard)</span>
+              <button id="execute-dpp4-sdk-btn" class="w-full py-2.5 px-4 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-bold rounded-xl text-xs shadow-lg shadow-amber-500/20 flex items-center justify-center space-x-2 transition cursor-pointer">
+                <span>⚙️ Execute in Canon DPP 4 Engine (.dr4 + Render JPEG)</span>
               </button>
 
-              <button id="launch-dpp4-auto-apply-btn" class="w-full py-2.5 px-4 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-bold rounded-xl text-xs shadow-lg shadow-amber-500/20 flex items-center justify-center space-x-2 transition cursor-pointer">
-                <span>⚡ Open in Canon DPP 4 + Auto-Apply Sliders</span>
-              </button>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button id="launch-dpp4-photo-btn" class="w-full py-2 px-3 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl text-[11px] shadow-md flex items-center justify-center space-x-1.5 transition cursor-pointer">
+                  <span>📷 Open in DPP 4 App</span>
+                </button>
+                <button id="launch-dpp4-auto-apply-btn" class="w-full py-2 px-3 bg-slate-800 hover:bg-slate-700 text-amber-300 font-semibold rounded-xl text-[11px] border border-amber-500/30 flex items-center justify-center space-x-1.5 transition cursor-pointer">
+                  <span>⚡ Apply Engine &amp; Open</span>
+                </button>
+              </div>
+
+              <div id="dpp4-execution-status-box" class="hidden rounded-xl border p-3 text-[11px] space-y-2">
+                <p id="dpp4-execution-status-text" class="leading-snug"></p>
+                <button id="restart-hung-dpp4-btn" class="hidden w-full py-1.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold text-[11px] transition cursor-pointer">
+                  🔄 Restart Stuck DPP 4 Background Process &amp; Open Window
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -950,6 +981,7 @@
             totalScore: 89.5,
             passedRules: true,
             status: "keeper",
+            isTopPick: false,
             reason: "Passed all quality rules (Sharp subject focus, 81% edge acutance)"
           },
           {
@@ -965,6 +997,7 @@
             totalScore: 41.2,
             passedRules: false,
             status: "needs_review",
+            isTopPick: false,
             reason: "Rule 1 [Out of Focus]: Soft subject focus (14.2 < 26) & smeared edge acutance (31%) | Rule 1B [Back-Focused Portrait]: Face focus (11.4) is soft while background is sharper"
           },
           {
@@ -980,6 +1013,7 @@
             totalScore: 95.8,
             passedRules: true,
             status: "keeper",
+            isTopPick: true,
             reason: "Passed all quality rules (Razor-sharp subject focus, 89% edge acutance)"
           },
           {
@@ -995,6 +1029,7 @@
             totalScore: 36.5,
             passedRules: false,
             status: "needs_review",
+            isTopPick: false,
             reason: "Rule 3 [Highlight Blowout]: 44% highlights clipped (avg luminance 239/255) | Rule 5 [Shutter Shake]: Slow shutter (1/20s) with soft subject edges"
           },
           {
@@ -1010,6 +1045,7 @@
             totalScore: 87.2,
             passedRules: true,
             status: "keeper",
+            isTopPick: false,
             reason: "Passed all quality rules (Razor-sharp subject focus & crisp face/eyes, 78% edge acutance)"
           }
         ],
@@ -1036,6 +1072,7 @@
                 totalScore: 94.6,
                 passedRules: true,
                 status: "best",
+                isTopPick: true,
                 reason: "Burst Winner: Sharpest subject focus (196.4, 88% acutance) & 92% exposure"
               },
               {
@@ -1134,6 +1171,7 @@
                 totalScore: 97.2,
                 passedRules: true,
                 status: "best",
+                isTopPick: true,
                 reason: "Burst Winner: Sharpest subject focus (228.5, 91% acutance) & 95% exposure"
               },
               {
@@ -1402,7 +1440,7 @@
       state.manifestOverrides = {};
 
       if (!folderPath) {
-        showToast("Please enter a local folder path or click 'Browse Explorer' (or click 'Load Demo Data' to test).", "warning");
+        showToast("Please enter a local folder path or click 'Browse Explorer' (or type '(Demo Mode)').", "warning");
         elements.folderInput.focus();
         return;
       }
@@ -1410,6 +1448,9 @@
       // If user explicitly loaded demo mode path, proceed with demo dataset
       if (folderPath.includes("(Demo Mode)")) {
         Object.assign(state, getDemoDataset());
+        state.activeEditFile = "";
+        state.activeRecipe = null;
+        state.aiBaselineRecipe = null;
         goToStep(2);
         showToast("Viewing Demo Dataset. To scan real photos, select a folder on your PC.", "info");
         return;
@@ -1452,6 +1493,11 @@
         state.burstGroups = data.burstGroups || [];
         state.standalonePhotos = data.standalonePhotos || [];
         state.topPicks = data.topPicks || [];
+        state.activeEditFile = "";
+        state.activeRecipe = null;
+        state.aiBaselineRecipe = null;
+        const dppStatusBox = document.getElementById('dpp4-execution-status-box');
+        if (dppStatusBox) dppStatusBox.classList.add('hidden');
 
         // Reset execution log box for fresh scan
         elements.executionLogBox.classList.add('hidden');
@@ -1464,15 +1510,18 @@
         const folderBaseName = data.folderPath.split(/[\\/]/).filter(Boolean).pop() || "Curated_Photos";
         document.getElementById('album-name-input').value = `${folderBaseName} - Curated Best`;
 
+        const autoTopCount = data.topPicksAutoCopiedCount || (state.topPicks ? state.topPicks.length : 0);
+        const topPickNote = autoTopCount > 0 ? ` • ${autoTopCount} Top Picks copied to "Top Picks/"` : "";
+
         setTimeout(() => {
           elements.scanProgressBox.classList.add('hidden');
           // If there are RAW+JPG pairs, go to Step 2; otherwise jump straight to Step 3 (Focus & Burst Analysis)
           if (state.pairs.length > 0) {
             goToStep(2);
-            showToast(`Scanned ${data.totalFiles} files: found ${state.pairs.length} RAW+JPG pairs, ${state.burstGroups.length} burst groups, and ${state.standalonePhotos.length} standalone photos.`, "success");
+            showToast(`Scanned ${data.totalFiles} files: found ${state.pairs.length} RAW+JPG pairs, ${state.burstGroups.length} burst groups, and ${state.standalonePhotos.length} standalone photos${topPickNote}.`, "success");
           } else {
             goToStep(3);
-            showToast(`Scanned ${data.totalFiles} files (0 RAW+JPG duplicate pairs — jumped straight to Step 3 Focus & Burst Analysis).`, "success");
+            showToast(`Scanned ${data.totalFiles} files (0 RAW+JPG duplicate pairs — jumped straight to Step 3 Focus & Burst Analysis${topPickNote}).`, "success");
           }
         }, 250);
       } catch (err) {
@@ -1683,8 +1732,8 @@
               </div>
 
               <div class="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
-                <button type="button" class="toggle-top-pick-btn flex-1 py-1 px-2 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${shot.isTopPick || isBest ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-amber-300'}" data-file="${shot.filename}" data-top="${shot.isTopPick || isBest ? '1' : '0'}">
-                  ${shot.isTopPick || isBest ? '⭐ In Top Picks' : '☆ Add to Top Picks'}
+                <button type="button" class="toggle-top-pick-btn flex-1 py-1 px-2 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${shot.isTopPick ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-amber-300'}" data-file="${shot.filename}" data-top="${shot.isTopPick ? '1' : '0'}">
+                  ${shot.isTopPick ? '⭐ In Top Picks' : '☆ Add to Top Picks'}
                 </button>
                 <button type="button" class="open-edit-studio-btn py-1 px-2.5 rounded-lg text-[11px] font-bold bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/30 transition cursor-pointer" data-file="${shot.filename}">
                   🎨 Edit
@@ -1843,8 +1892,8 @@
           </div>
 
           <div class="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
-            <button type="button" class="toggle-top-pick-btn flex-1 py-1 px-2 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${photo.isTopPick || (photo.status === 'keeper' && photo.totalScore >= 88) ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-amber-300'}" data-file="${photo.filename}" data-top="${photo.isTopPick || (photo.status === 'keeper' && photo.totalScore >= 88) ? '1' : '0'}">
-              ${photo.isTopPick || (photo.status === 'keeper' && photo.totalScore >= 88) ? '⭐ In Top Picks' : '☆ Copy to Top Picks'}
+            <button type="button" class="toggle-top-pick-btn flex-1 py-1 px-2 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${photo.isTopPick ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-amber-300'}" data-file="${photo.filename}" data-top="${photo.isTopPick ? '1' : '0'}">
+              ${photo.isTopPick ? '⭐ In Top Picks' : '☆ Copy to Top Picks'}
             </button>
             <button type="button" class="open-edit-studio-btn py-1 px-2.5 rounded-lg text-[11px] font-bold bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/30 transition cursor-pointer" data-file="${photo.filename}">
               🎨 Edit in DPP 4
@@ -2418,7 +2467,7 @@
           e.stopPropagation();
           const filename = btn.dataset.file;
           try {
-            await fetch('/api/top-picks/toggle', {
+            const res = await fetch('/api/top-picks/toggle', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -2427,12 +2476,37 @@
                 action: 'add'
               })
             });
+            const data = await res.json();
+            if (data.success) {
+              state.standalonePhotos.forEach(p => {
+                if (p.filename === filename) p.isTopPick = true;
+              });
+              state.burstGroups.forEach(g => {
+                g.shots.forEach(s => {
+                  if (s.filename === filename) s.isTopPick = true;
+                });
+              });
+            }
           } catch (err) {
             // Proceed to studio even in demo mode
           }
           goToStep(6, filename);
         });
       });
+    }
+
+    function clearEditStudioPreview() {
+      state.activeEditFile = "";
+      state.activeRecipe = null;
+      state.aiBaselineRecipe = null;
+      document.getElementById('edit-active-filename').textContent = "Select a photo from Top Picks";
+      document.getElementById('edit-active-exif').textContent = "";
+      document.getElementById('edit-before-img').removeAttribute('src');
+      document.getElementById('edit-after-img').removeAttribute('src');
+      document.getElementById('edit-scene-category').textContent = "Scene & Optical Setup Analysis";
+      document.getElementById('edit-scene-metrics').textContent = "";
+      document.getElementById('edit-diagnostics-list').innerHTML = "";
+      document.getElementById('edit-references-grid').innerHTML = "";
     }
 
     async function loadTopPicksStudio(preselectFilename = "") {
@@ -2459,6 +2533,7 @@
         }
 
         if (state.topPicks.length === 0) {
+          clearEditStudioPreview();
           filmstrip.innerHTML = `
             <div class="w-full py-6 text-center text-xs text-slate-400">
               No photos in <code class="text-amber-300">Top Picks</code> yet. Click <strong>☆ Copy to Top Picks</strong> or <strong>🎨 Edit in DPP 4</strong> on any photo in Step 3!
@@ -2487,23 +2562,36 @@
     function renderTopPicksFilmstrip() {
       const filmstrip = document.getElementById('top-picks-filmstrip');
       filmstrip.innerHTML = "";
+      const isLive = Boolean(state.folderPath && !state.folderPath.includes('(Demo Mode)'));
 
       state.topPicks.forEach(item => {
         const isSelected = item.filename === state.activeEditFile;
         const card = document.createElement('button');
         card.type = "button";
-        card.className = `shrink-0 w-52 text-left p-3 rounded-xl border transition cursor-pointer ${
+        card.className = `shrink-0 w-56 text-left p-2.5 rounded-xl border transition cursor-pointer ${
           isSelected
             ? 'bg-amber-500/15 border-amber-400 ring-1 ring-amber-400/40'
             : 'bg-slate-950 border-slate-800 hover:border-slate-700'
         }`;
+        const thumbFile = item.displayFilename || item.filename;
+        const thumbHtml = isLive
+          ? `<img src="/api/thumbnail?folder=${encodeURIComponent(state.folderPath)}&file=${encodeURIComponent(thumbFile)}&size=240" alt="${item.filename}" loading="lazy" class="w-full h-24 object-cover rounded-lg mb-2 bg-slate-900 border border-slate-800">`
+          : `<div class="w-full h-20 rounded-lg mb-2 bg-gradient-to-br from-slate-900 to-slate-800 border border-slate-800 flex items-center justify-center text-slate-500 text-xs font-mono">Sample RAW Preview</div>`;
+
+        const statusBadges = [
+          item.hasRaw ? `<span class="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[9px] font-mono font-bold">RAW</span>` : '',
+          item.hasDpp4Edited ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-mono font-bold">DPP4</span>` : '',
+          item.hasEdited ? `<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono font-bold">AI</span>` : '',
+        ].filter(Boolean).join('');
+
         card.innerHTML = `
+          ${thumbHtml}
           <div class="flex items-center justify-between gap-1 mb-1">
             <span class="font-mono text-xs font-bold text-white truncate">${item.filename}</span>
-            ${item.hasRaw ? `<span class="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[9px] font-mono font-bold">RAW</span>` : ''}
+            <div class="flex items-center space-x-1">${statusBadges}</div>
           </div>
           <div class="text-[10px] text-slate-400 font-mono truncate">${item.exifSummary || item.time}</div>
-          <div class="mt-2 flex items-center justify-between text-[10px]">
+          <div class="mt-1.5 flex items-center justify-between text-[10px]">
             <span class="text-slate-500">${item.sizeMb} MB</span>
             <span class="${isSelected ? 'text-amber-300 font-bold' : 'text-slate-400'}">${isSelected ? '● Editing Now' : 'Select →'}</span>
           </div>
@@ -2520,6 +2608,8 @@
     async function analyzeTopPickPhoto(filename, referenceId = null) {
       const loadingBox = document.getElementById('edit-loading-box');
       const previewGrid = document.getElementById('edit-preview-grid');
+      const dppStatusBox = document.getElementById('dpp4-execution-status-box');
+      if (dppStatusBox && !referenceId) dppStatusBox.classList.add('hidden');
       loadingBox.classList.remove('hidden');
       previewGrid.classList.add('opacity-40');
 
@@ -2622,11 +2712,15 @@
       document.getElementById('val-dpp-brightness').textContent = `${ev >= 0 ? '+' : ''}${ev.toFixed(2)} EV`;
 
       document.getElementById('select-dpp-picture-style').value = r.pictureStyle || "Fine Detail";
-      document.getElementById('val-dpp-colortemp').textContent = `${r.colorTempK || 5400}K`;
+      const kelvin = Math.round(Number(r.colorTempK || 5400));
+      document.getElementById('slider-dpp-colortemp').value = kelvin;
+      document.getElementById('val-dpp-colortemp').textContent = `${kelvin}K`;
 
       const wbAb = Number(r.wbShiftAB || 0);
+      const wbGm = Number(r.wbShiftGM || 0);
       document.getElementById('slider-dpp-wb-ab').value = wbAb;
-      document.getElementById('val-dpp-wb-shift').textContent = `A/B: ${wbAb >= 0 ? '+' : ''}${wbAb} • G/M: ${r.wbShiftGM >= 0 ? '+' : ''}${r.wbShiftGM || 0}`;
+      document.getElementById('slider-dpp-wb-gm').value = wbGm;
+      document.getElementById('val-dpp-wb-shift').textContent = `A/B: ${wbAb >= 0 ? '+' : ''}${wbAb} • G/M: ${wbGm >= 0 ? '+' : ''}${wbGm}`;
 
       const c = Number(r.contrast || 0);
       document.getElementById('slider-dpp-contrast').value = c;
@@ -2644,7 +2738,7 @@
       document.getElementById('slider-dpp-saturation').value = sat;
       document.getElementById('val-dpp-saturation').textContent = `${sat >= 0 ? '+' : ''}${sat}`;
 
-      document.getElementById('val-dpp-alo').textContent = r.alo || "Standard";
+      document.getElementById('select-dpp-alo').value = r.alo || "Standard";
 
       const usm = Number(r.unsharpStrength || 5);
       document.getElementById('slider-dpp-unsharp').value = usm;
@@ -2653,25 +2747,37 @@
     }
 
     let renderDebounceTimer = null;
+    let renderAbortController = null;
+    let renderRequestSeq = 0;
+
     function onDpp4SliderChanged() {
-      if (!state.activeRecipe) return;
+      if (!state.activeRecipe || !state.activeEditFile) return;
       state.activeRecipe.brightness = parseFloat(document.getElementById('slider-dpp-brightness').value);
       state.activeRecipe.pictureStyle = document.getElementById('select-dpp-picture-style').value;
+      state.activeRecipe.colorTempK = parseInt(document.getElementById('slider-dpp-colortemp').value, 10);
       state.activeRecipe.wbShiftAB = parseInt(document.getElementById('slider-dpp-wb-ab').value, 10);
+      state.activeRecipe.wbShiftGM = parseInt(document.getElementById('slider-dpp-wb-gm').value, 10);
       state.activeRecipe.contrast = parseInt(document.getElementById('slider-dpp-contrast').value, 10);
       state.activeRecipe.highlight = parseInt(document.getElementById('slider-dpp-highlight').value, 10);
       state.activeRecipe.shadow = parseInt(document.getElementById('slider-dpp-shadow').value, 10);
       state.activeRecipe.colorSaturation = parseInt(document.getElementById('slider-dpp-saturation').value, 10);
+      state.activeRecipe.alo = document.getElementById('select-dpp-alo').value;
       state.activeRecipe.unsharpStrength = parseInt(document.getElementById('slider-dpp-unsharp').value, 10);
 
       syncDpp4SlidersFromRecipe(state.activeRecipe);
 
       clearTimeout(renderDebounceTimer);
       renderDebounceTimer = setTimeout(async () => {
+        if (renderAbortController) {
+          renderAbortController.abort();
+        }
+        renderAbortController = new AbortController();
+        const mySeq = ++renderRequestSeq;
         try {
           const res = await fetch('/api/edit/render', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: renderAbortController.signal,
             body: JSON.stringify({
               folderPath: state.folderPath,
               filename: state.activeEditFile,
@@ -2679,27 +2785,31 @@
             })
           });
           const data = await res.json();
-          if (data.success && data.editedPreview) {
+          if (mySeq === renderRequestSeq && data.success && data.editedPreview) {
             document.getElementById('edit-after-img').src = data.editedPreview;
           }
         } catch (e) {
-          // Ignore transient preview errors
+          // Ignore aborted or transient preview errors
         }
-      }, 100);
+      }, 90);
     }
 
     [
       'slider-dpp-brightness',
       'select-dpp-picture-style',
+      'slider-dpp-colortemp',
       'slider-dpp-wb-ab',
+      'slider-dpp-wb-gm',
       'slider-dpp-contrast',
       'slider-dpp-highlight',
       'slider-dpp-shadow',
       'slider-dpp-saturation',
+      'select-dpp-alo',
       'slider-dpp-unsharp'
     ].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.addEventListener('input', onDpp4SliderChanged);
+      if (el && el.tagName === 'SELECT') el.addEventListener('change', onDpp4SliderChanged);
     });
 
     document.getElementById('edit-reset-recipe-btn').addEventListener('click', () => {
@@ -2756,6 +2866,45 @@
       }
     });
 
+    let lastDpp4ActionParams = { filename: "", autoApply: false, openGui: true };
+
+    function renderDpp4StatusBanner(data) {
+      const box = document.getElementById('dpp4-execution-status-box');
+      const textEl = document.getElementById('dpp4-execution-status-text');
+      const restartBtn = document.getElementById('restart-hung-dpp4-btn');
+      if (!box || !textEl || !restartBtn) return;
+
+      box.classList.remove(
+        'hidden',
+        'bg-emerald-950/60', 'border-emerald-700/60', 'text-emerald-200',
+        'bg-amber-950/60', 'border-amber-700/60', 'text-amber-200',
+        'bg-rose-950/60', 'border-rose-700/60', 'text-rose-200'
+      );
+
+      const eng = data.engine || {};
+      const parts = [];
+      if (eng.dr4Written) parts.push("✓ Wrote binary Canon .dr4 recipe");
+      if (eng.embeddedSaved) parts.push("✓ Embedded recipe into _DPP4 copy");
+      if (eng.renderedSaved) parts.push("✓ Canon DPP 4 engine rendered DPP4_Edited JPG");
+      if (data.guiOpened) parts.push(`✓ Opened Canon DPP 4 window (PID ${data.guiPid})`);
+      if (data.blockedByHungProcess) {
+        parts.push(`⚠️ Stuck background Dpp4Main.exe (PID ${(data.hungPids || []).join(', ')}) prevented the DPP 4 window from appearing.`);
+      }
+      if (!parts.length && data.error) parts.push(data.error);
+
+      textEl.textContent = parts.join(" • ");
+      if (data.blockedByHungProcess) {
+        box.classList.add('bg-amber-950/60', 'border-amber-700/60', 'text-amber-200');
+        restartBtn.classList.remove('hidden');
+      } else if (data.success) {
+        box.classList.add('bg-emerald-950/60', 'border-emerald-700/60', 'text-emerald-200');
+        restartBtn.classList.add('hidden');
+      } else {
+        box.classList.add('bg-rose-950/60', 'border-rose-700/60', 'text-rose-200');
+        restartBtn.classList.add('hidden');
+      }
+    }
+
     // Save Edited Photo & Recipe into Top Picks
     document.getElementById('save-edited-photo-btn').addEventListener('click', async () => {
       if (!state.activeEditFile || !state.activeRecipe) return;
@@ -2771,6 +2920,10 @@
         });
         const data = await res.json();
         if (data.success) {
+          state.topPicks.forEach(item => {
+            if (item.filename === state.activeEditFile) item.hasEdited = true;
+          });
+          renderTopPicksFilmstrip();
           showToast(`Saved "${data.savedPath}" and DPP 4 Recipe card into Top Picks!`, "success");
         } else {
           showToast(data.error || "Could not save edited photo.", "warning");
@@ -2780,43 +2933,77 @@
       }
     });
 
-    // Launch Canon DPP 4 helper
-    async function triggerLaunchDpp4(filename, autoApply = false) {
+    // Execute Canon DPP 4 Native SDK / Launch DPP 4 helper
+    async function triggerDpp4Action({ endpoint = '/api/edit/launch-dpp4', filename = "", autoApply = false, openGui = true, restartHungDpp4 = false } = {}) {
+      lastDpp4ActionParams = { endpoint, filename, autoApply, openGui };
       try {
-        const res = await fetch('/api/edit/launch-dpp4', {
+        showToast(
+          autoApply
+            ? "Executing Canon DPP 4 native engine (.dr4 + batch render)..."
+            : "Preparing Canon DPP 4...",
+          "info"
+        );
+        const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             folderPath: state.folderPath,
             filename: filename || "",
             recipe: state.activeRecipe || {},
-            autoApply: autoApply
+            autoApply: autoApply,
+            openGui: openGui,
+            restartHungDpp4: restartHungDpp4
           })
         });
         const data = await res.json();
+        renderDpp4StatusBanner(data);
+        if (data.items) {
+          state.topPicks = data.items;
+          renderTopPicksFilmstrip();
+        }
         if (data.success) {
-          showToast(
-            autoApply
-              ? `Launched Canon DPP 4 on "${data.openedTarget}" + triggered Tool Palette Auto-Apply (Recipe also copied to clipboard)!`
-              : `Launched Canon DPP 4 on "${data.openedTarget}"! Exact DPP 4 slider recipe copied to clipboard.`,
-            "success"
-          );
+          if (data.blockedByHungProcess) {
+            showToast(
+              `Canon DPP 4 engine generated .dr4 & rendered JPEG cleanly, but a stuck background Dpp4Main.exe is blocking the window — click 'Restart Stuck DPP 4' below.`,
+              "warning"
+            );
+          } else if (data.engine && data.engine.renderedSaved) {
+            showToast(
+              `Canon DPP 4 rendered "${data.dpp4RenderedPath}" + wrote .dr4 recipe${data.guiOpened ? ' & opened DPP 4!' : '!'}`,
+              "success"
+            );
+          } else {
+            showToast(
+              `Launched Canon DPP 4 on "${data.openedTarget}"! Exact DPP 4 recipe copied to clipboard.`,
+              "success"
+            );
+          }
         } else {
           showToast(data.error || "Could not launch Canon DPP 4.", "warning");
         }
       } catch (e) {
-        showToast("Failed to launch Canon DPP 4.", "warning");
+        showToast("Failed to communicate with Canon DPP 4 bridge.", "warning");
       }
     }
 
     document.getElementById('open-dpp4-folder-btn').addEventListener('click', () => {
-      triggerLaunchDpp4("", false);
+      triggerDpp4Action({ endpoint: '/api/edit/launch-dpp4', filename: "", autoApply: false, openGui: true });
+    });
+    document.getElementById('execute-dpp4-sdk-btn').addEventListener('click', () => {
+      if (!state.activeEditFile) {
+        showToast("Select a photo from Top Picks first.", "warning");
+        return;
+      }
+      triggerDpp4Action({ endpoint: '/api/edit/execute-dpp4', filename: state.activeEditFile, autoApply: true, openGui: false });
     });
     document.getElementById('launch-dpp4-photo-btn').addEventListener('click', () => {
-      triggerLaunchDpp4(state.activeEditFile, false);
+      triggerDpp4Action({ endpoint: '/api/edit/launch-dpp4', filename: state.activeEditFile, autoApply: false, openGui: true });
     });
     document.getElementById('launch-dpp4-auto-apply-btn').addEventListener('click', () => {
-      triggerLaunchDpp4(state.activeEditFile, true);
+      triggerDpp4Action({ endpoint: '/api/edit/execute-dpp4', filename: state.activeEditFile, autoApply: true, openGui: true });
+    });
+    document.getElementById('restart-hung-dpp4-btn').addEventListener('click', () => {
+      triggerDpp4Action(Object.assign({}, lastDpp4ActionParams, { openGui: true, restartHungDpp4: true }));
     });
 
     // Bulk Pair Actions

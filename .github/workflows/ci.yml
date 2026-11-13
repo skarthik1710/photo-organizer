@@ -32,9 +32,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Compile & smoke-test Flask application & DPP 4 Edit Studio
+      - name: Compile, unit-test & smoke-test Flask application & DPP 4 Studio
         run: |
-          python -m py_compile app.py
+          python -m py_compile app.py dpp4_bridge.py tests/test_app.py
+          python -m unittest discover -s tests -v
           python -c "
           import app
           client = app.app.test_client()
@@ -46,5 +47,7 @@ jobs:
           assert res_tp.status_code == 200 and res_tp.get_json()['success'] is True
           res_an = client.post('/api/edit/analyze', json={'folderPath': '', 'filename': 'IMG_3101.CR3'})
           assert res_an.status_code == 200 and res_an.get_json()['success'] is True
-          print('All smoke tests and DPP 4 Edit Studio checks passed!')
+          res_ex = client.post('/api/edit/execute-dpp4', json={'folderPath': '', 'filename': 'IMG_3101.CR3', 'recipe': {'brightness': 0.5}})
+          assert res_ex.status_code == 200 and res_ex.get_json()['success'] is True
+          print('All unit, smoke, and DPP 4 Edit Studio tests passed!')
           "

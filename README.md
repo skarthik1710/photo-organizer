@@ -17,12 +17,16 @@ A local Windows desktop web application for photographers to automatically dedup
    - Reads EXIF Sub-IFD (`0x8769`) tags (`DateTimeOriginal`, `SubsecTimeOriginal`, `ExposureTime`, `FNumber`, `ISOSpeedRatings`, `FocalLength`, `LensModel`).
    - Extracts full-size embedded JPEG previews directly from `.CR3`, `.CR2`, `.NEF`, `.ARW`, and `.DNG` files without requiring external binary codecs.
 
-3. **5-Step Curated Workflow**
+3. **6-Step Curated Workflow**
    - **Step 1 — Folder Selection**: Native Windows Explorer folder picker + strictness profile (`Lenient`, `Balanced`, `Strict`).
    - **Step 2 — RAW + JPG Deduplication**: Links identical `.CR3`/`.NEF`/`.ARW` + `.JPG` captures so they are never double-counted as fake bursts.
-   - **Step 3 — Burst & Focus Analysis**: Groups sub-second continuous bursts, highlights the single sharpest `★ BEST SHOT`, and flags out-of-focus standalone shots for `Needs_Review/`. Includes a click-to-zoom **Focus Inspector Lightbox**.
+   - **Step 3 — Burst & Focus Analysis**: Groups sub-second continuous bursts, highlights the single sharpest `★ BEST SHOT`, and flags out-of-focus standalone shots for `Needs_Review/`. Includes a click-to-zoom **Focus Inspector Lightbox** and one-click `☆ Copy to Top Picks` / `🎨 Edit in DPP 4`.
    - **Step 4 — Safe Quarantine & Cleanup**: Moves duplicate formats and burst rejects into `.trash_quarantine/` and flawed shots into `Needs_Review/`—never permanently deleting files without your confirmation.
    - **Step 5 — Google Photos Staging & Upload**: Zero-setup local album folder staging (`Ready_For_Google_Photos/`) or direct Google Photos Library API OAuth2 upload.
+   - **Step 6 — Top Picks Studio & Canon DPP 4 Engine Automation (`dpp4_bridge.py` / `dpp4_bridge.ps1`)**:
+     - Automatically populates `<folder>/Top Picks/` with top-scoring keepers and burst winners (copying companion RAW+JPG pairs safely even if already moved to review/quarantine).
+     - Analyzes scene histograms/color casts + live online reference photography looks to compute a matched Canon DPP 4 recipe (Brightness EV, White Balance K + A/B & G/M shifts, Picture Style, Contrast/Highlight/Shadow, Saturation, ALO, Noise Reduction, and Unsharp Mask) with live Before/After preview and EXIF-preserving JPEG export.
+     - Directly drives Canon Digital Photo Professional 4's native `DapServiceFramework.dll` SDK on Windows to write binary `.dr4` recipe files, embed recipes into working copies (`<stem>_DPP4.<ext>`), render `DPP4_Edited_<stem>.JPG` via `DSFBatchProcess`, and detect/recover stuck background `Dpp4Main.exe` instances when launching the DPP 4 GUI.
 
 ---
 

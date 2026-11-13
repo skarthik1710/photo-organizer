@@ -16,6 +16,9 @@ token.json
 Needs_Review/
 .trash_quarantine/
 Ready_For_Google_Photos*/
+Top Picks/
+*.dr4
+*_DPP4_Recipe.txt
 
 # OS & Editor files
 .DS_Store
