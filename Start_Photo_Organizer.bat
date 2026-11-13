@@ -1,20 +1,21 @@
 @echo off
 title Photo Organizer App - Local Engine
 cd /d "%~dp0"
-echo ====================================================
-echo   Starting Photo Organizer App...
-echo ====================================================
 
 if exist ".git" (
-    echo Syncing latest updates from GitHub...
-    git pull --ff-only origin main 2>nul
+    git pull --ff-only origin main >nul 2>&1
 )
 
-python -c "import flask, cv2, PIL" 2>nul
+python -c "import flask, cv2, PIL, webview" >nul 2>&1
 if errorlevel 1 (
     echo Installing required Python packages from requirements.txt...
     pip install -r requirements.txt
 )
 
-python app.py
-pause
+where pythonw >nul 2>&1
+if errorlevel 1 (
+    start "" python app.py
+) else (
+    start "" pythonw app.py
+)
+exit /b 0

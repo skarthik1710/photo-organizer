@@ -2879,15 +2879,59 @@ def _free_port_if_in_use(port: int) -> None:
 
 
 if __name__ == "__main__":
+    import socket
     import threading
+    import time
     import webbrowser
+    from werkzeug.serving import make_server
+
+    # Under pythonw.exe (windowless GUI mode), sys.stdout/stderr are None; redirect safely
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
     port = int(os.environ.get("PORT", 5000))
     _free_port_if_in_use(port)
     url = f"http://127.0.0.1:{port}"
-    print(f"\n==================================================")
-    print(f" Photo Organizer Rule Engine: {url}")
-    print(f" Opening browser automatically...")
-    print(f"==================================================\n")
-    threading.Timer(1.0, lambda: webbrowser.open(url)).start()
-    app.run(host="127.0.0.1", port=port, debug=False, threaded=True)
+
+    use_browser = "--browser" in sys.argv
+    webview_mod = None
+    if not use_browser:
+        try:
+            import webview as webview_mod
+        except ImportError:
+            webview_mod = None
+
+    if webview_mod is not None:
+        server = make_server("127.0.0.1", port, app, threaded=True)
+        srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        srv_thread.start()
+
+        # Wait briefly until Flask socket is accepting connections
+        for _ in range(40):
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.25):
+                    break
+            except OSError:
+                time.sleep(0.05)
+
+        webview_mod.create_window(
+            "Photo Organizer App — Expert Focus & Canon DPP 4 Studio",
+            url,
+            width=1400,
+            height=900,
+            min_size=(1000, 680),
+        )
+        webview_mod.start()
+        try:
+            server.shutdown()
+        except Exception:
+            pass
+    else:
+        print(f"\n==================================================")
+        print(f" Photo Organizer Rule Engine: {url}")
+        print(f" Opening browser automatically...")
+        print(f"==================================================\n")
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+        app.run(host="127.0.0.1", port=port, debug=False, threaded=True)
